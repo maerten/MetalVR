@@ -17,6 +17,8 @@
 #                                                     place of the game's own (kept beside it), or put it back
 #   metalvr steamvr [PREFIX] [--off]                  register MetalVR's SteamVR driver with the prefix's SteamVR (or
 #                                                     take it out), so SteamVR sees the headset metalvrd drives
+#                                                     (games with OpenComposite get their own openvr_api.dll back
+#                                                     while it is on)
 #   metalvr launch steamvr|APPID                      start SteamVR, or a Steam game's VR entry, in the Steam
 #                                                     prefix's Steam (started through MetalSharp if it is not up)
 #   metalvr status                                    what is installed, running, and set up
@@ -150,6 +152,20 @@ with open(path, "w", encoding="utf-8") as f:
     f.write("\n")
 print(("MetalVR's SteamVR driver off for " if off else "MetalVR's SteamVR driver on for ") + path)
 PY
+  # A game with OpenComposite in place of its openvr_api.dll goes past SteamVR to the OpenXR runtime, and the server
+  # lets one application at a time hold the headset: with SteamVR running, such a game fails at xrBeginSession
+  # (XR_ERROR_RUNTIME_FAILURE). While the driver is on, those games get their own openvr_api.dll back, so they run
+  # through SteamVR; turning the driver off puts OpenComposite back in them.
+  mkdir -p $CONF; touch $CONF/games $CONF/games.steamvr
+  if (( off )); then
+    for D in ${(f)"$(<$CONF/games.steamvr)"}; do [[ -d $D ]] && $0 game $D; done
+    : > $CONF/games.steamvr
+  else
+    for D in ${(f)"$(<$CONF/games)"}; do
+      $0 game $D --off
+      grep -q -x -F -- $D $CONF/games.steamvr || print -r -- $D >> $CONF/games.steamvr
+    done
+  fi
   # The Steam client joins a running SteamVR as a VR application of its own (its openvr_api.dll), to draw itself
   # in the headset. Under Wine that stalls Steam's main loop for good a second or two after SteamVR starts: Steam's
   # windows load forever, and SteamVR, which asks Steam before it loads an application's controller bindings, never
@@ -221,13 +237,15 @@ game)
   mkdir -p $CONF; touch $CONF/games
   n=0
   if [[ ${2:-} == --off ]]; then
-    for f in $(find $D -name "openvr_api.dll$ORIG" 2>/dev/null); do
+    for f in ${(f)"$(find $D -name "openvr_api.dll$ORIG" 2>/dev/null)"}; do
       mv -f $f ${f%$ORIG}; print -r -- "restored ${f%$ORIG}"; n=$((n + 1))
     done
     grep -v -x -F -- $D $CONF/games > $CONF/games.new || true; mv $CONF/games.new $CONF/games
     (( n )) || print -r -- "nothing to restore in $D"
   else
-    for f in $(find $D -iname openvr_api.dll 2>/dev/null); do
+    grep -q -i -E 'steamvr[\\/]+metalvr' $MS/prefix-steam/drive_c/users/*/AppData/Local/openvr/openvrpaths.vrpath 2>/dev/null &&
+      echo >&2 "warning: MetalVR's SteamVR driver is on: while SteamVR runs, this game cannot get the headset (metalvr steamvr --off, or quit SteamVR before playing)"
+    for f in ${(f)"$(find $D -iname openvr_api.dll 2>/dev/null)"}; do
       # OpenComposite is x86_64; a 32-bit copy of the game stays as it is
       file -b $f | grep -q 'x86-64' || { print -r -- "left alone (not 64-bit): $f"; continue; }
       [[ -e $f$ORIG ]] || cp -p $f $f$ORIG
@@ -274,6 +292,6 @@ status)
   if [[ -s $CONF/games ]]; then print -r -- "games with OpenComposite in place:"; sed 's/^/  /' $CONF/games; fi
   ;;
 *)
-  sed -n '2,21p' $0 | sed 's/^# \{0,1\}//'
+  sed -n '2,23p' $0 | sed 's/^# \{0,1\}//'
   ;;
 esac
