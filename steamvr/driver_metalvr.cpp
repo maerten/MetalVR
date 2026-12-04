@@ -8,6 +8,7 @@
 // own here: ComputeDistortion is the identity.
 #include <winsock2.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <d3d11_4.h>
 #include <dxgi.h>
 
@@ -1427,6 +1428,153 @@ private:
   std::thread poses_;
 };
 
+// ---- the VR application's windows ----
+
+// The window a VR game shows on the Mac's desktop is only its mirror, but clicking it makes the game macOS's frontmost
+// application, and while it is SteamVR's frames to the headset fall to about ten a second (the game's GPU work and
+// SteamVR's compositor stall on each other; the GPU goes half idle). The game keeps rendering to the headset at full
+// rate while some other application is in front, so the game's top-level windows are made WS_EX_NOACTIVATE: Wine's
+// Mac driver then never brings the game to the front for them. A game already in front when it is found is moved back
+// behind SteamVR's own window. Off with "unfocusedGameWindows": false in the driver_metalvr settings.
+class VrAppWindows {
+public:
+  void update() {
+    const ULONGLONG now = GetTickCount64();
+    if (now - checked_ < 1000)
+      return;
+    checked_ = now;
+    if (!enabled())
+      return;
+    findApps();
+    if (apps_.empty())
+      return;
+    EnumWindows(
+        [](HWND hwnd, LPARAM self) -> BOOL {
+          reinterpret_cast<VrAppWindows *>(self)->window(hwnd);
+          return TRUE;
+        },
+        reinterpret_cast<LPARAM>(this));
+  }
+
+private:
+  bool enabled() {
+    if (now_enabled_checked_ && GetTickCount64() - now_enabled_checked_ < 5000)
+      return enabled_;
+    now_enabled_checked_ = GetTickCount64();
+    vr::EVRSettingsError error = vr::VRSettingsError_None;
+    const bool value = vr::VRSettings()->GetBool("driver_metalvr", "unfocusedGameWindows", &error);
+    enabled_ = error != vr::VRSettingsError_None || value;
+    return enabled_;
+  }
+
+  static bool steamVrOwn(const wchar_t *exe) {
+    static const wchar_t *const own[] = {L"vrserver.exe",  L"vrcompositor.exe", L"vrmonitor.exe",
+                                         L"vrdashboard.exe", L"vrwebhelper.exe", L"vrstartup.exe",
+                                         L"vrservice.exe", L"steam.exe",        L"steamwebhelper.exe",
+                                         L"vrpathreg.exe", L"vrcmd.exe"};
+    for (const wchar_t *name : own)
+      if (!_wcsicmp(exe, name))
+        return true;
+    return false;
+  }
+
+  static bool loadsVrClient(DWORD pid) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE)
+      return false;
+    MODULEENTRY32W module{};
+    module.dwSize = sizeof(module);
+    bool found = false;
+    for (BOOL more = Module32FirstW(snap, &module); more && !found; more = Module32NextW(snap, &module))
+      found = !_wcsicmp(module.szModule, L"vrclient_x64.dll") || !_wcsicmp(module.szModule, L"vrclient.dll");
+    CloseHandle(snap);
+    return found;
+  }
+
+  // the processes that are VR applications: they loaded OpenVR's client, and are not SteamVR's or Steam's own
+  void findApps() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+      return;
+    std::map<DWORD, bool> alive;
+    std::map<DWORD, ULONGLONG> waiting;
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    for (BOOL more = Process32FirstW(snap, &entry); more; more = Process32NextW(snap, &entry)) {
+      const DWORD pid = entry.th32ProcessID;
+      if (!_wcsicmp(entry.szExeFile, L"vrmonitor.exe"))
+        monitor_pid_ = pid;
+      if (pid == GetCurrentProcessId() || steamVrOwn(entry.szExeFile))
+        continue;
+      auto known = apps_.find(pid);
+      if (known != apps_.end()) {
+        alive[pid] = known->second;
+        continue;
+      }
+      // a process that has not loaded the client yet is asked again a few seconds later
+      auto later = not_yet_.find(pid);
+      if (later != not_yet_.end() && GetTickCount64() < later->second) {
+        waiting[pid] = later->second;
+        continue;
+      }
+      if (!loadsVrClient(pid)) {
+        waiting[pid] = GetTickCount64() + 3000;
+      } else {
+        alive[pid] = true;
+        char name[MAX_PATH];
+        WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, -1, name, sizeof(name), nullptr, nullptr);
+        log("metalvr: %s (pid %lu) is a VR application: its windows stay out of the way of the headset",
+            name, static_cast<unsigned long>(pid));
+      }
+    }
+    CloseHandle(snap);
+    apps_.swap(alive);
+    not_yet_.swap(waiting);
+  }
+
+  void window(HWND hwnd) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (!apps_.count(pid) || GetWindow(hwnd, GW_OWNER))
+      return;
+    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_NOACTIVATE))
+      SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+    if (GetForegroundWindow() == hwnd)
+      if (HWND monitor = monitorWindow())
+        SetForegroundWindow(monitor);
+  }
+
+  // SteamVR's status window, the one to be in front instead of the game
+  HWND monitorWindow() {
+    struct Search {
+      DWORD pid;
+      HWND found;
+    } search{monitor_pid_, nullptr};
+    if (!search.pid)
+      return nullptr;
+    EnumWindows(
+        [](HWND hwnd, LPARAM param) -> BOOL {
+          auto *s = reinterpret_cast<Search *>(param);
+          DWORD pid = 0;
+          GetWindowThreadProcessId(hwnd, &pid);
+          if (pid != s->pid || !IsWindowVisible(hwnd) || GetWindow(hwnd, GW_OWNER))
+            return TRUE;
+          s->found = hwnd;
+          return FALSE;
+        },
+        reinterpret_cast<LPARAM>(&search));
+    return search.found;
+  }
+
+  std::map<DWORD, bool> apps_;
+  std::map<DWORD, ULONGLONG> not_yet_; // when a process without the client is asked again
+  DWORD monitor_pid_ = 0;
+  ULONGLONG checked_ = 0;
+  ULONGLONG now_enabled_checked_ = 0;
+  bool enabled_ = true;
+};
+
 // ---- the driver ----
 
 class Provider final : public vr::IServerTrackedDeviceProvider {
@@ -1475,6 +1623,7 @@ public:
             break;
     }
     updateReferences();
+    app_windows_.update();
   }
   bool ShouldBlockStandbyMode() override { return false; }
   void EnterStandby() override {}
@@ -1529,6 +1678,7 @@ private:
   std::unique_ptr<Controller> controllers_[2];
   std::unique_ptr<Reference> references_[MVR_MAX_TRACKING_REFERENCES];
   ULONGLONG references_asked_ = 0;
+  VrAppWindows app_windows_;
 };
 
 Provider g_provider;
