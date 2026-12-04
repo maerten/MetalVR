@@ -43,13 +43,22 @@ x86_64-w64-mingw32-g++ -O1 -static -I"$headers" "$root/tests/openvr/ovr_smoke.cp
   "$stage/vrclient_x64.dll" -ld3d11 || { echo "the OpenVR test application did not build" >&2; exit 2; }
 
 failures=0
+# waits until the server listens (a cold machine takes more than a second to start it), or has exited
+wait_listening() { # daemon log, daemon pid
+  i=0
+  while [ "$i" -lt 300 ] && ! grep -q "listening on" "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
 run() { # name, frame-check pattern, extra grep that must match the client log (or ""), ovr_smoke arguments...
   name=$1 pattern=$2 expect=$3
   shift 3
   "$native/daemon/metalvrd" --driver sim --port "$port" --verbose --dump "$stage/$name.h264" \
     --snapshot "$stage/$name.png" --snapshot-frame 100 >"$stage/$name.daemon.log" 2>&1 &
   daemon=$!
-  sleep 1
+  wait_listening "$stage/$name.daemon.log" "$daemon"
   (cd "$stage" && METALVR_PORT=$port METALVR_LOG=1 "$wine" ovr_smoke.exe "$@") >"$stage/$name.client.log" 2>&1 &
   app=$!
   # an OpenComposite abort is a message box that never goes away by itself

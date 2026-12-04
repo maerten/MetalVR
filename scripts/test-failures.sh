@@ -27,10 +27,19 @@ METALVR_PORT=$port $client --frames 5 >"$out/fail-noserver.log" 2>&1
 [ $? -ne 0 ] || { echo "FAIL  the client succeeded with no server"; failures=$((failures + 1)); }
 check "no server: runtime unavailable" "$out/fail-noserver.log" "xrCreateInstance(&instance_info, &instance) -> -51"
 
+# waits until the server listens (a cold machine takes more than a second to start it), or has exited
+wait_listening() { # daemon log, daemon pid
+  i=0
+  while [ "$i" -lt 300 ] && ! grep -q "listening on" "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
 # 2
 "$build/daemon/metalvrd" --driver sim --port "$port" ${METALVR_DAEMON_ARGS:-} >"$out/fail-kill.daemon.log" 2>&1 &
 daemon=$!
-sleep 1
+wait_listening "$out/fail-kill.daemon.log" "$daemon"
 METALVR_PORT=$port $client --frames 1000000 >"$out/fail-kill.log" 2>&1 &
 app=$!
 sleep 2
@@ -51,7 +60,7 @@ check "server killed: instance lost" "$out/fail-kill.log" "-> -13\|lost its serv
 # 3
 "$build/daemon/metalvrd" --driver sim --port "$port" ${METALVR_DAEMON_ARGS:-} >"$out/fail-busy.daemon.log" 2>&1 &
 daemon=$!
-sleep 1
+wait_listening "$out/fail-busy.daemon.log" "$daemon"
 METALVR_PORT=$port $client --frames 400 >"$out/fail-busy-first.log" 2>&1 &
 first=$!
 sleep 2

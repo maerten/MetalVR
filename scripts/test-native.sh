@@ -14,12 +14,21 @@ port=${METALVR_PORT:-37950}
 mkdir -p "$out"
 rm -f "$out/$name.h264" "$out/$name.png" "$out/$name.daemon.log" "$out/$name.client.log"
 
+# waits until the server listens (a cold machine takes more than a second to start it), or has exited
+wait_listening() { # daemon log, daemon pid
+  i=0
+  while [ "$i" -lt 300 ] && ! grep -q "listening on" "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
 "$build/daemon/metalvrd" --driver sim --port "$port" --verbose \
   --dump "$out/$name.h264" --snapshot "$out/$name.png" --snapshot-frame 60 --exit-after-session ${METALVR_DAEMON_ARGS:-} \
   >"$out/$name.daemon.log" 2>&1 &
 daemon=$!
 trap 'kill "$daemon" 2>/dev/null || true' EXIT
-sleep 1
+wait_listening "$out/$name.daemon.log" "$daemon"
 
 status=0
 METALVR_PORT=$port METALVR_LOG=1 "$build/tests/xr_smoke" \
