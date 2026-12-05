@@ -1,7 +1,8 @@
 # HTC Vive, Vive Pro and Vive Pro 2
 
-**Tried on hardware:** no. Built from the open Lighthouse drivers (Monado's, OpenHMD's, libsurvive, and the
-community Vive Pro 2 driver) and checked without the headsets. Reports from owners are very welcome.
+**Tried on hardware:** the Vive Pro, in part (see [On a Vive Pro](#on-a-vive-pro)); the Vive and the Vive Pro 2, no.
+Built from the open Lighthouse drivers (Monado's, OpenHMD's, libsurvive, and the community Vive Pro 2 driver) and
+checked without the headsets. Reports from owners are very welcome.
 
 The Vives use the `lighthouse` driver, shared with the [Valve Index](VALVE_INDEX.md), and the `metalvr-lighthouse`
 script, which finds which one is on USB. Their position and their controllers' come from your base stations through
@@ -11,7 +12,7 @@ libsurvive, which the release includes.
 |---|---|---|---|
 | Video into the Mac | HDMI (the Mac's own HDMI port) or mini DisplayPort | DisplayPort (USB-C or Thunderbolt to DisplayPort) | DisplayPort; its sharpest modes need DisplayPort's compression (DSC) |
 | USB | `0bb4:2c87` with `28de:2000` | `0bb4:0309` or `030e` with `28de:2300` | `0bb4:0342` with `28de:2300` |
-| Display macOS hides as a headset's | `22d2:aa01` | `22d2:aa02` or `aa03` (which is a guess) | `22d2:aa04` |
+| Display macOS hides as a headset's | `22d2:aa01` | `22d2:aa02` (seen on one; `aa03` is a guess for other revisions) | `22d2:aa04` |
 | Base stations | 1.0 | 1.0 or 2.0 | 1.0 or 2.0 |
 | Controllers | Vive wands (or Index controllers) | Vive wands or Index controllers | Vive wands or Index controllers |
 
@@ -59,11 +60,29 @@ Mode 2 is the largest an Apple silicon Mac is expected to drive without DSC.
 
 Built, but not covered by a test: SteamVR's Vive wands from MetalVR's SteamVR driver.
 
+## On a Vive Pro
+
+One Vive Pro (`0bb4:0309` with `28de:2300`, Lighthouse 1.0 base stations, Vive wands) on an Apple silicon MacBook
+Pro, December 2026:
+
+| | |
+|---|---|
+| Display | macOS reads it as "VIVE Pro", `22d2:aa02`, 2880×1600, and hides it as a headset's. After `display`, MetalVR draws on it at 90 Hz (refresh measured at 11.106 ms). |
+| USB | Through the link box's USB-A with an A-to-A cable and a USB-C adapter into the Mac. A USB-A-to-C cable with its C end in the Mac does not work: nothing appears. |
+| Configuration | The Lighthouse receiver (`28de:2300`) stalls every other feature request on macOS (`0xe0005000`); the request after a stall succeeds. `hid::getFeature` tries a stalled request again, and with that the configuration is read and the headset is named with its serial number. |
+| Head rotation | From the IMU, the right way up. |
+| Native OpenXR applications | Two Metal applications ran on it through the macOS runtime. |
+| Positions from the base stations | libsurvive finds the headset and both stations, but resets its calibration again and again and its positions are not usable. Not looked into yet. |
+| Vive wands | They connect to the headset's receivers and turn themselves off within a minute; their configuration is not read. Not solved. |
+
+Not tried on it: SteamVR games, the cameras and `--passthrough`, the IPD and proximity sensors, haptics.
+
 ## Unknown until tried on one
 
-- Whether macOS shows each one's display and in which modes; the pixel-clock limit; DSC for the Vive Pro 2.
-- Power-on, the IMU's axes, and USB access to their interfaces on macOS.
-- Which of `aa02` and `aa03` is the Vive Pro's display.
+- Whether macOS shows the Vive's and the Vive Pro 2's display and in which modes; the pixel-clock limit; DSC for the
+  Vive Pro 2.
+- Power-on, the IMU's axes, and USB access to the Vive's and the Vive Pro 2's interfaces on macOS.
+- Whether any Vive Pro's display is `aa03`.
 - The Vive Pro 2's `chipreset` re-enumeration after a mode change.
 - libsurvive's tracking with real base stations on a Mac, and Lighthouse 1.0 tracking quality.
 - The lens correction on real lenses, and haptics.
