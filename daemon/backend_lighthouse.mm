@@ -9,8 +9,10 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/hid/IOHIDManager.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -66,9 +68,22 @@ struct Controller {
   ControllerState state;
   int hand = -1;
   TickClock clock;
-  std::chrono::steady_clock::time_point retry{};
   uint8_t buffer[64];
   class LighthouseBackend *owner = nullptr;
+  // The configuration is read on a thread of its own, which may wait a long time for the controller to be switched
+  // on (see readConfigPatiently); what it read is handed over under result_mutex.
+  std::thread reader;
+  std::atomic<bool> stop_reading{false};
+  std::mutex result_mutex;
+  std::optional<ControllerConfig> result_config;
+  std::optional<ImuRanges> result_ranges;
+  // The reader uses the device: it is stopped before the device is closed.
+  void stopReader() {
+    stop_reading = true;
+    if (reader.joinable())
+      reader.join();
+  }
+  ~Controller() { stopReader(); }
 };
 
 class LighthouseBackend final : public DirectBackend {
@@ -188,6 +203,7 @@ private:
     {
       std::lock_guard<std::mutex> lock(controllers_mutex_);
       for (auto &c : controllers_) {
+        c->stopReader();
         IOHIDDeviceUnscheduleFromRunLoop(c->device, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
         IOHIDDeviceClose(c->device, kIOHIDOptionsTypeNone);
         CFRelease(c->device);
@@ -209,6 +225,45 @@ private:
     }
     have_sequence_ = false;
     clock_.reset();
+  }
+
+  // A controller's configuration comes over the radio: the receiver stalls a request until it has fetched the answer
+  // from the controller, so a stalled request is asked again after 20 ms, and after a run of stalls after a second
+  // (as libsurvive does); asking again at once only ever stalls. Gives up on one request after `seconds`.
+  static size_t patientFeature(IOHIDDeviceRef device, uint8_t id, uint8_t *report, size_t size, const std::atomic<bool> &stop,
+                               double seconds) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    int failed = 0;
+    while (!stop && std::chrono::steady_clock::now() < deadline) {
+      if (const size_t n = hid::getFeature(device, id, report, size))
+        return n;
+      ++failed;
+      std::this_thread::sleep_for(failed % 6 == 0 ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(20));
+    }
+    return 0;
+  }
+
+  static std::optional<std::string> readConfigPatiently(IOHIDDeviceRef device, const std::atomic<bool> &stop, const char **why) {
+    uint8_t report[64];
+    if (!patientFeature(device, kConfigStartReport, report, sizeof(report), stop, 4.0)) {
+      *why = "no answer to the start request (0x10)";
+      return std::nullopt;
+    }
+    ConfigAssembler assembler;
+    for (int i = 0; i < 512 && !assembler.done(); ++i) {
+      const size_t n = patientFeature(device, kConfigReadReport, report, sizeof(report), stop, 4.0);
+      if (!n) {
+        *why = "a chunk (0x11) never came";
+        return std::nullopt;
+      }
+      if (!assembler.add(report, n)) {
+        *why = "a configuration chunk had an invalid length or header";
+        return std::nullopt;
+      }
+    }
+    auto json = assembler.json();
+    if (!json) *why = "it did not unpack";
+    return json;
   }
 
   // a device's configuration: feature report 0x10 starts it, 0x11 reports carry it until an empty one
@@ -314,24 +369,62 @@ private:
   }
 
   // A receiver's controller answers once it is on: its configuration says which it is (a wand, a left or right
-  // Index controller). Until then it is asked again every two seconds.
+  // Index controller). Each receiver's reader thread asks until it has it; this takes what the readers have read.
   void serviceControllers() {
-    const auto now = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> lock(controllers_mutex_);
     for (auto &c : controllers_) {
-      if (c->configured || now < c->retry)
+      if (c->configured)
         continue;
-      c->retry = now + std::chrono::seconds(2);
-      const auto json = readConfig(c->device);
-      const auto config = json ? parseControllerConfig(*json) : std::nullopt;
-      if (!config || config->kind == ControllerKind::Unknown) {
-        if (json)
-          logInfo("lighthouse: a controller MetalVR does not know (\"%s\")", config ? config->model_number.c_str() : "?");
+      if (!c->reader.joinable()) {
+        // read on its own thread until it comes, however long the controller stays off
+        Controller *ctl = c.get();
+        c->reader = std::thread([ctl] {
+          std::string last_why;
+          std::optional<std::string> last_unknown_model;
+          while (!ctl->stop_reading) {
+            const char *why = nullptr;
+            auto json = readConfigPatiently(ctl->device, ctl->stop_reading, &why);
+            auto config = json ? parseControllerConfig(*json) : std::nullopt;
+            if (config && config->kind != ControllerKind::Unknown) {
+              uint8_t report[64];
+              const auto ranges = parseImuRanges(report, patientFeature(ctl->device, kImuRangeReport, report, sizeof(report), ctl->stop_reading, 4.0));
+              std::lock_guard<std::mutex> lock(ctl->result_mutex);
+              ctl->result_config = std::move(config);
+              ctl->result_ranges = ranges;
+              return;
+            }
+            auto retry_delay = std::chrono::seconds(2);
+            if (config) {
+              // An unsupported device may be replaced on this receiver.
+              if (last_unknown_model != config->model_number) {
+                logInfo("lighthouse: a controller MetalVR does not know (\"%s\")", config->model_number.c_str());
+                last_unknown_model = config->model_number;
+              }
+              retry_delay = std::chrono::seconds(30);
+            } else if (json) {
+              why = "the configuration could not be parsed";
+            }
+            if (why && last_why != why && std::strncmp(why, "no answer", 9) != 0)
+              logInfo("lighthouse: a controller answered, but its configuration could not be read: %s", why);
+            last_why = why ? why : "";
+            const auto retry_at = std::chrono::steady_clock::now() + retry_delay;
+            while (!ctl->stop_reading && std::chrono::steady_clock::now() < retry_at)
+              std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          }
+        });
         continue;
       }
+      std::optional<ControllerConfig> config;
+      std::optional<ImuRanges> ranges;
+      {
+        std::lock_guard<std::mutex> lock(c->result_mutex);
+        config = std::move(c->result_config);
+        ranges = c->result_ranges;
+      }
+      if (!config)
+        continue;
       c->config = *config;
-      uint8_t report[64];
-      if (const auto ranges = parseImuRanges(report, hid::getFeature(c->device, kImuRangeReport, report, sizeof(report))))
+      if (ranges)
         c->ranges = *ranges;
       c->hand = config->kind == ControllerKind::IndexLeft    ? 0
                 : config->kind == ControllerKind::IndexRight ? 1
