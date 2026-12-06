@@ -76,8 +76,19 @@ inline size_t getFeature(IOHIDDeviceRef device, uint8_t id, uint8_t *out, size_t
     return 0;
   std::memset(out, 0, size);
   out[0] = id;
-  CFIndex length = static_cast<CFIndex>(size);
-  if (IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, id, out, &length) != kIOReturnSuccess || length < 1)
+  // A Vive Pro's Lighthouse receiver (28de:2300) on macOS stalls every other control request, whatever its report
+  // (0xe0005000, the USB host's "pipe stalled"); the request after a stall succeeds with the right data, so a stalled
+  // read is tried again a few times before it counts as failed.
+  constexpr IOReturn kPipeStalled = static_cast<IOReturn>(0xe0005000);
+  CFIndex length = 0;
+  IOReturn result = kPipeStalled;
+  for (int attempt = 0; attempt < 4 && result == kPipeStalled; ++attempt) {
+    std::memset(out, 0, size);
+    out[0] = id;
+    length = static_cast<CFIndex>(size);
+    result = IOHIDDeviceGetReport(device, kIOHIDReportTypeFeature, id, out, &length);
+  }
+  if (result != kIOReturnSuccess || length < 1)
     return 0;
   size_t n = static_cast<size_t>(length);
   if (out[0] != id) {
