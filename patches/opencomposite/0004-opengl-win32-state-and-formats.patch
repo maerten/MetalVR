@@ -1,0 +1,91 @@
+diff --git a/OpenOVR/Compositor/glcompositor.cpp b/OpenOVR/Compositor/glcompositor.cpp
+index 4cfa1a2..5cf1709 100644
+--- a/OpenOVR/Compositor/glcompositor.cpp
++++ b/OpenOVR/Compositor/glcompositor.cpp
+@@ -32,6 +32,15 @@ typedef void(APIENTRY* PFNGLFRAMEBUFFERTEXTURE2DEXTPROC)(GLenum target, GLenum a
+ #define GL_FRAMEBUFFER 0x8D40
+ #define GL_READ_FRAMEBUFFER 0x8CA8
+ #define GL_COLOR_ATTACHMENT0 0x8CE0
++#ifndef GL_TEXTURE_BINDING_2D
++#define GL_TEXTURE_BINDING_2D 0x8069
++#endif
++#ifndef GL_READ_FRAMEBUFFER_BINDING
++#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
++#endif
++#ifndef GL_DRAW_FRAMEBUFFER_BINDING
++#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
++#endif
+ #endif
+ 
+ static PFNGLGETTEXTURELEVELPARAMETERIVPROC glGetTextureLevelParameteriv = nullptr;
+@@ -51,11 +60,11 @@ static void* getGlProcAddr(const char* name)
+ }
+ GLCompositor::GLCompositor(GLuint initialTexture)
+ {
+-	if (!glGetTextureLevelParameteriv) {
++	if (!glCopyImageSubData) {
+ #define LOAD_FUNC(x)                                \
+ 	if (!(*(void**)& x = (void*)getGlProcAddr(#x))) \
+ 	OOVR_ABORT("Could not get function " #x)
+-		LOAD_FUNC(glGetTextureLevelParameteriv);
++		glGetTextureLevelParameteriv = (PFNGLGETTEXTURELEVELPARAMETERIVPROC)getGlProcAddr("glGetTextureLevelParameteriv");
+ 		LOAD_FUNC(glCopyImageSubData);
+ 		LOAD_FUNC(glBindFramebuffer);
+ 		LOAD_FUNC(glGenFramebuffers);
+@@ -63,7 +72,12 @@ GLCompositor::GLCompositor(GLuint initialTexture)
+ 		LOAD_FUNC(glFramebufferTexture2D);
+ 	}
+ #undef LOAD_FUNC
++	GLint prevDrawFbo = 0, prevReadFbo = 0;
++	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
++	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
+ 	glGenFramebuffers(2, fboId);
++	glBindFramebuffer(GL_FRAMEBUFFER, prevDrawFbo);
++	glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
+ }
+ 
+ void GLCompositor::ReadSwapchainImages()
+@@ -97,12 +111,14 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+ 	auto src = (GLuint)(intptr_t)texture->handle;
+ 
+ 	// Calculate how large the area to copy is
+-	GLsizei inputWidth, inputHeight, rawFormat;
++	GLint prevTex2D = 0;
++	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
++	GLsizei inputWidth = 0, inputHeight = 0, rawFormat = 0;
+ 	glBindTexture(GL_TEXTURE_2D, src); // Sadly even GLES3.2 doesn't have glGetTextureLevelParameteriv which takes the image directly
+ 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &inputWidth);
+ 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &inputHeight);
+ 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
+-	glBindTexture(GL_TEXTURE_2D, 0);
++	glBindTexture(GL_TEXTURE_2D, prevTex2D);
+ 
+ 	XrRect2Di viewport;
+ 
+@@ -133,6 +149,13 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+ 	// Actually copy the image across
+ 	GLuint dst = images.at(currentIndex);
+ 	if (useBlit) {
++		GLint prevDrawFbo = 0, prevReadFbo = 0;
++		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
++		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
++		const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
++		if (scissorEnabled)
++			glDisable(GL_SCISSOR_TEST);
++
+ 		glBindFramebuffer(GL_FRAMEBUFFER, fboId[1]);
+ 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
+ 		glBindFramebuffer(GL_READ_FRAMEBUFFER, fboId[0]);
+@@ -141,8 +164,10 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+ 		    viewport.offset.x, viewport.offset.y, viewport.offset.x + (int)createInfo.width, viewport.offset.y + (int)createInfo.height,
+ 		    0, submitVerticallyFlipped ? (int)createInfo.height : 0, (int)createInfo.width, submitVerticallyFlipped ? 0 : (int)createInfo.height,
+ 		    GL_COLOR_BUFFER_BIT, GL_NEAREST);
+-		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+-		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
++		glBindFramebuffer(GL_FRAMEBUFFER, prevDrawFbo);
++		glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
++		if (scissorEnabled)
++			glEnable(GL_SCISSOR_TEST);
+ 	} else {
+ 		glCopyImageSubData(
+ 		    src, GL_TEXTURE_2D, 0, viewport.offset.x, viewport.offset.y, 0, // 0 == no mipmapping, next three are xyz

@@ -785,6 +785,7 @@ struct Server::Impl {
               request.pid,
               request.graphics_api == MVR_GFX_D3D11   ? "Direct3D 11"
               : request.graphics_api == MVR_GFX_D3D12 ? "Direct3D 12"
+              : request.graphics_api == MVR_GFX_OPENGL ? "OpenGL"
               : request.graphics_api == MVR_GFX_METAL ? "Metal"
                                                       : "no graphics");
       return respond(client, header.type, response);

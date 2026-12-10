@@ -221,6 +221,8 @@ XrResult createGraphicsBackend(const XrSessionCreateInfo *info, std::unique_ptr<
       binding = reinterpret_cast<const XrGraphicsBindingD3D11KHR *>(base);
     else if (base->type == XR_TYPE_GRAPHICS_BINDING_D3D12_KHR)
       return createD3D12Backend(*reinterpret_cast<const XrGraphicsBindingD3D12KHR *>(base), out);
+    else if (base->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR)
+      return createOpenGLBackend(*reinterpret_cast<const XrGraphicsBindingOpenGLWin32KHR *>(base), out);
   }
   if (!binding || !binding->device)
     return XR_ERROR_GRAPHICS_DEVICE_INVALID;

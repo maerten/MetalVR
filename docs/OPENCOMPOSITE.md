@@ -336,9 +336,12 @@ in a run; "source" means read from both sources and not run.
 
 ## Unverified
 
-- No real SteamVR game has been started. The DLL is built with MinGW; games are built with MSVC and call it
-  through C++ interfaces. No OpenVR interface in `OpenVRHeaders/` declares an overloaded virtual method (checked
-  by script), which is the usual way the two compilers' vtables differ, but the combination has not been run.
+- MinGW GCC's Win64 C++ member `sret` ABI (`RCX = sret, RDX = this`) differs from MSVC (`RCX = this, RDX = sret`)
+  for struct-returning virtual methods (`HmdMatrix34_t`, `HmdMatrix44_t`, `HiddenAreaMesh_t`, `HmdColor_t`,
+  `DistortionCoordinates_t`). `patches/opencomposite/0005-msvc-x64-sret-abi.patch` adapts generated proxy
+  vtables on `_WIN64 && !defined(_MSC_VER)` to match MSVC callers such as Unity (`UnityPlayer.dll`).
+- OpenVR interface virtual destructors / overloads: no OpenVR interface in `OpenVRHeaders/` declares an
+  overloaded virtual method (checked by script).
 - Everything marked "source" above, including the closed items that were only read and not run through
   OpenComposite.
 - The ALVR driver: a headset that connects late, is taken off, or disconnects mid-game.

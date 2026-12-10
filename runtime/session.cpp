@@ -798,14 +798,23 @@ MVR_API xrEndFrame(XrSession handle, const XrFrameEndInfo *info) {
     const int64_t y0 = std::min<int64_t>(rect.offset.y, static_cast<int64_t>(rect.offset.y) + rect.extent.height);
     const int64_t y1 = std::max<int64_t>(rect.offset.y, static_cast<int64_t>(rect.offset.y) + rect.extent.height);
     if (!rect.extent.width || !rect.extent.height || x0 < 0 || y0 < 0 || x1 > swapchain->info.width ||
-        y1 > swapchain->info.height)
+        y1 > swapchain->info.height) {
+      logLine("xrEndFrame: invalid imageRect offset=(%d,%d) extent=(%d,%d) for swapchain %ux%u", rect.offset.x,
+              rect.offset.y, rect.extent.width, rect.extent.height, swapchain->info.width, swapchain->info.height);
       return XR_ERROR_SWAPCHAIN_RECT_INVALID;
+    }
     if (swapchain->opaque)
       opaque_source = true;
     out.swapchain_id = swapchain->id;
     out.image_index = static_cast<uint32_t>(swapchain->last_released);
     out.array_index = sub.imageArrayIndex;
-    out.rect = {rect.offset.x, rect.offset.y, rect.extent.width, rect.extent.height};
+    // OpenGL stores row 0 at the bottom of the image (WineMetalGL: GL row 0 = Metal row 0 = bottom),
+    // while metalvrd's compositor maps v0 = rect.y / th to the top of the eye. Mirroring vertically
+    // handles upright OpenXR GL textures, sub-rects, and OpenComposite's positive/negative extents uniformly.
+    if (session->gfx->api() == MVR_GFX_OPENGL)
+      out.rect = {rect.offset.x, rect.offset.y + rect.extent.height, rect.extent.width, -rect.extent.height};
+    else
+      out.rect = {rect.offset.x, rect.offset.y, rect.extent.width, rect.extent.height};
     return XR_SUCCESS;
   };
   const auto layerFlags = [](XrCompositionLayerFlags flags) {

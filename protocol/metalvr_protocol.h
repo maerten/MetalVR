@@ -91,6 +91,7 @@ enum mvr_graphics_api {
   MVR_GFX_D3D11 = 1, /* Mullion under Wine: images are shared D3D11 textures */
   MVR_GFX_METAL = 2, /* native: images are IOSurface-backed Metal textures */
   MVR_GFX_D3D12 = 3, /* Mullion under Wine: images are shared D3D12 textures */
+  MVR_GFX_OPENGL = 4, /* WineMetalGL under Wine: images are global IOSurface textures */
 };
 
 enum mvr_system_flags {
