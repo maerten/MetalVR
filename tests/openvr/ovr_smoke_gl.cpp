@@ -15,6 +15,9 @@
 #ifndef GL_TEXTURE_2D_MULTISAMPLE
 #define GL_TEXTURE_2D_MULTISAMPLE 0x9100
 #endif
+#ifndef GL_SCISSOR_TEST
+#define GL_SCISSOR_TEST 0x0C11
+#endif
 #ifndef GL_DRAW_FRAMEBUFFER
 #define GL_DRAW_FRAMEBUFFER 0x8CA9
 #endif
@@ -198,6 +201,25 @@ int main(int argc, char **argv) {
                                 msaa ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D, tex[eye], 0);
         glClearBufferfv_(GL_COLOR, 0, eye == 0 ? left : right);
       }
+      glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, 0);
+    } else if (msaa && frame == 0) {
+      // Populate the 4x MSAA textures with the same orientation pattern (bottom-up OpenGL coordinates).
+      const float left_bg[4] = {0.75f, 0.125f, 0.125f, 1.0f};
+      const float right_bg[4] = {0.125f, 0.125f, 0.75f, 1.0f};
+      const float green[4] = {0.125f, 0.75f, 0.125f, 1.0f};
+      const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+      glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, fbo);
+      for (int eye = 0; eye < 2; ++eye) {
+        glFramebufferTexture2D_(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D_MULTISAMPLE, tex[eye], 0);
+        glDisable(GL_SCISSOR_TEST);
+        glClearBufferfv_(GL_COLOR, 0, eye == 0 ? left_bg : right_bg);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, static_cast<GLsizei>(w / 8), static_cast<GLsizei>(h));
+        glClearBufferfv_(GL_COLOR, 0, green);
+        glScissor(0, static_cast<GLsizei>(h - h / 4), static_cast<GLsizei>(w), static_cast<GLsizei>(h / 4));
+        glClearBufferfv_(GL_COLOR, 0, white);
+      }
+      glDisable(GL_SCISSOR_TEST);
       glBindFramebuffer_(GL_DRAW_FRAMEBUFFER, 0);
     }
 

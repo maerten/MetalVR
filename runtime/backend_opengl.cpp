@@ -7,6 +7,7 @@
 #include "api.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -194,8 +195,10 @@ struct GLState {
   HGLRC app_rc = nullptr;
   HWND dummy_hwnd = nullptr;
   HDC dummy_dc = nullptr;
+  DWORD dummy_tid = 0;
   HGLRC worker_rc = nullptr;
   std::recursive_mutex worker_mutex;
+  std::atomic<uint64_t> latest_release_mark{0};
   GLProcs procs{};
 
   ~GLState() {
@@ -206,44 +209,41 @@ struct GLState {
     }
     if (dummy_hwnd && dummy_dc)
       ReleaseDC(dummy_hwnd, dummy_dc);
-    if (dummy_hwnd)
-      DestroyWindow(dummy_hwnd);
+    if (dummy_hwnd) {
+      if (GetCurrentThreadId() == dummy_tid)
+        DestroyWindow(dummy_hwnd);
+      else
+        SendNotifyMessageA(dummy_hwnd, WM_CLOSE, 0, 0);
+    }
   }
 };
 
-// Keeps the application's render-thread GL context untouched when calls run there, and binds the shared worker
-// context on a hidden dummy drawable whenever MetalVR is called from another thread (such as session teardown).
+// Keeps any already-bound GL context on the calling thread untouched, and binds the shared worker context
+// on a hidden dummy drawable whenever MetalVR is called from a non-GL thread (such as session teardown).
 class ScopedGLContext {
 public:
   explicit ScopedGLContext(GLState *state) : state_(state) {
     if (!state_)
       return;
     const HGLRC current = wglGetCurrentContext();
-    if (current == state_->app_rc || (state_->worker_rc && current == state_->worker_rc))
+    if (current != nullptr)
       return;
     if (!state_->worker_rc || !state_->dummy_dc)
       return;
     lock_ = std::unique_lock<std::recursive_mutex>(state_->worker_mutex);
-    prev_dc_ = wglGetCurrentDC();
-    prev_rc_ = current;
     switched_ = wglMakeCurrent(state_->dummy_dc, state_->worker_rc) != FALSE;
   }
 
   ~ScopedGLContext() {
     if (switched_)
-      wglMakeCurrent(prev_rc_ ? prev_dc_ : nullptr, prev_rc_);
+      wglMakeCurrent(nullptr, nullptr);
   }
 
-  bool ok() const {
-    const HGLRC current = wglGetCurrentContext();
-    return state_ && (current == state_->app_rc || (state_->worker_rc && current == state_->worker_rc));
-  }
+  bool ok() const { return state_ && wglGetCurrentContext() != nullptr; }
 
 private:
   GLState *state_ = nullptr;
   std::unique_lock<std::recursive_mutex> lock_;
-  HDC prev_dc_ = nullptr;
-  HGLRC prev_rc_ = nullptr;
   bool switched_ = false;
 };
 
@@ -317,54 +317,68 @@ struct OpenGLImages final : SwapchainImages {
   }
 
   void released(uint32_t index) override {
-    if (shares.empty() || index >= app.size())
+    if (index >= app.size())
       return;
     ScopedGLContext scope(state.get());
     if (!scope.ok())
       return;
 
     const GLProcs &p = state->procs;
-    if (!read_fbo) {
-      GLuint fbos[2] = {0, 0};
-      p.gen_framebuffers(2, fbos);
-      read_fbo = fbos[0];
-      draw_fbo = fbos[1];
-      fbo_owner = wglGetCurrentContext();
+    if (!shares.empty()) {
+      const HGLRC current_rc = wglGetCurrentContext();
+      if (read_fbo && fbo_owner != current_rc) {
+        // FBOs are per-context in WGL/OpenGL; don't try to bind or delete FBOs owned by another context here.
+        read_fbo = 0;
+        draw_fbo = 0;
+        fbo_owner = nullptr;
+      }
+      if (!read_fbo) {
+        GLuint fbos[2] = {0, 0};
+        p.gen_framebuffers(2, fbos);
+        read_fbo = fbos[0];
+        draw_fbo = fbos[1];
+        fbo_owner = current_rc;
+      }
+
+      GLint prev_read_fbo = 0, prev_draw_fbo = 0;
+      glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
+      glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
+      const GLboolean scissor_was_enabled = glIsEnabled(GL_SCISSOR_TEST);
+      const GLboolean srgb_was_enabled = glIsEnabled(GL_FRAMEBUFFER_SRGB);
+
+      if (scissor_was_enabled)
+        glDisable(GL_SCISSOR_TEST);
+      if (srgb_was_enabled)
+        glDisable(GL_FRAMEBUFFER_SRGB);
+
+      p.bind_framebuffer(GL_READ_FRAMEBUFFER, read_fbo);
+      p.bind_framebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo);
+
+      for (uint32_t slice = 0; slice < array_size; ++slice) {
+        if (app_target == GL_TEXTURE_2D_ARRAY || app_target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY)
+          p.framebuffer_texture_layer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, app[index], 0,
+                                      static_cast<GLint>(slice));
+        else
+          p.framebuffer_texture_2d(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, app_target, app[index], 0);
+
+        const GLuint share = shares[index * array_size + slice];
+        p.framebuffer_texture_2d(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, share, 0);
+        p.blit_framebuffer(0, 0, static_cast<GLint>(width), static_cast<GLint>(height), 0, 0,
+                           static_cast<GLint>(width), static_cast<GLint>(height), GL_COLOR_BUFFER_BIT, GL_NEAREST);
+      }
+
+      p.bind_framebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prev_read_fbo));
+      p.bind_framebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prev_draw_fbo));
+      if (srgb_was_enabled)
+        glEnable(GL_FRAMEBUFFER_SRGB);
+      if (scissor_was_enabled)
+        glEnable(GL_SCISSOR_TEST);
     }
 
-    GLint prev_read_fbo = 0, prev_draw_fbo = 0;
-    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prev_read_fbo);
-    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prev_draw_fbo);
-    const GLboolean scissor_was_enabled = glIsEnabled(GL_SCISSOR_TEST);
-    const GLboolean srgb_was_enabled = glIsEnabled(GL_FRAMEBUFFER_SRGB);
-
-    if (scissor_was_enabled)
-      glDisable(GL_SCISSOR_TEST);
-    if (srgb_was_enabled)
-      glDisable(GL_FRAMEBUFFER_SRGB);
-
-    p.bind_framebuffer(GL_READ_FRAMEBUFFER, read_fbo);
-    p.bind_framebuffer(GL_DRAW_FRAMEBUFFER, draw_fbo);
-
-    for (uint32_t slice = 0; slice < array_size; ++slice) {
-      if (app_target == GL_TEXTURE_2D_ARRAY || app_target == GL_TEXTURE_2D_MULTISAMPLE_ARRAY)
-        p.framebuffer_texture_layer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, app[index], 0,
-                                    static_cast<GLint>(slice));
-      else
-        p.framebuffer_texture_2d(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, app_target, app[index], 0);
-
-      const GLuint share = shares[index * array_size + slice];
-      p.framebuffer_texture_2d(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, share, 0);
-      p.blit_framebuffer(0, 0, static_cast<GLint>(width), static_cast<GLint>(height), 0, 0,
-                         static_cast<GLint>(width), static_cast<GLint>(height), GL_COLOR_BUFFER_BIT, GL_NEAREST);
-    }
-
-    p.bind_framebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prev_read_fbo));
-    p.bind_framebuffer(GL_DRAW_FRAMEBUFFER, static_cast<GLuint>(prev_draw_fbo));
-    if (srgb_was_enabled)
-      glEnable(GL_FRAMEBUFFER_SRGB);
-    if (scissor_was_enabled)
-      glEnable(GL_SCISSOR_TEST);
+    // Flush the releasing context's WineMetalGL batch + Metal command buffer here so cross-thread xrEndFrame
+    // observes all rendered work even when PostPresentHandoff runs on another thread.
+    if (const uint64_t mark = p.mark_frame())
+      state->latest_release_mark.store(mark, std::memory_order_release);
   }
 };
 
@@ -395,8 +409,10 @@ public:
     const uint32_t image_count = (info.createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT) ? 1 : 3;
     if (composited && image_count * info.arraySize > MVR_MAX_SWAPCHAIN_IMAGES)
       return XR_ERROR_FEATURE_UNSUPPORTED;
-    const bool direct =
-        composited && format->direct_ok && info.arraySize == 1 && info.sampleCount <= 1 && info.mipCount <= 1;
+    const bool srgb_uav =
+        format->gl_format == GL_SRGB8_ALPHA8 && (info.usageFlags & XR_SWAPCHAIN_USAGE_UNORDERED_ACCESS_BIT) != 0;
+    const bool direct = composited && format->direct_ok && !srgb_uav && info.arraySize == 1 &&
+                        info.sampleCount <= 1 && info.mipCount <= 1;
 
     auto images = std::make_unique<OpenGLImages>();
     images->state = state_;
@@ -490,9 +506,9 @@ public:
 
   uint64_t markFrame() override {
     ScopedGLContext scope(state_.get());
-    if (!scope.ok())
-      return 0;
-    return state_->procs.mark_frame();
+    const uint64_t now_mark = scope.ok() ? state_->procs.mark_frame() : 0;
+    const uint64_t release_mark = state_->latest_release_mark.exchange(0, std::memory_order_acq_rel);
+    return std::max(now_mark, release_mark);
   }
 
   bool waitMark(uint64_t mark, uint32_t timeout_ms) override {
@@ -500,10 +516,7 @@ public:
   }
 
   void finishFrame() override {
-    ScopedGLContext scope(state_.get());
-    if (!scope.ok())
-      return;
-    if (const uint64_t mark = state_->procs.mark_frame())
+    if (const uint64_t mark = markFrame())
       state_->procs.wait_frame_mark(mark, 500);
   }
 
@@ -526,10 +539,22 @@ bool initDummyDrawable(GLState &state) {
     pf = 0;
   }
 
+  static const bool class_registered = [] {
+    WNDCLASSA wc{};
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = GetModuleHandleA(nullptr);
+    wc.lpszClassName = "MetalVRGLDummyClass";
+    return RegisterClassA(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+  }();
   state.dummy_hwnd =
-      CreateWindowExA(0, "STATIC", "MetalVRGLWorker", WS_OVERLAPPED, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+      class_registered
+          ? CreateWindowExA(0, "MetalVRGLDummyClass", "MetalVRGLWorker", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+                            GetModuleHandleA(nullptr), nullptr)
+          : CreateWindowExA(0, "STATIC", "MetalVRGLWorker", WS_OVERLAPPED, 0, 0, 1, 1, nullptr, nullptr, nullptr,
+                            nullptr);
   if (!state.dummy_hwnd)
     return false;
+  state.dummy_tid = GetCurrentThreadId();
   state.dummy_dc = GetDC(state.dummy_hwnd);
   if (!state.dummy_dc)
     return false;

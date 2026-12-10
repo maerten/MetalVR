@@ -114,6 +114,7 @@ run manifest none 'sim: haptic' --frames 150 --manifest "$(printf 'Z:%s' "$stage
 run_gl gl-legacy none 'ctl1 conn=1 valid=1 ctl2 conn=1 valid=1' --frames 150
 run_gl gl-upright top '' --frames 150 --pattern
 run_gl gl-flipped bottom '' --frames 150 --pattern --flipped
+run_gl gl-msaa top '' --frames 150 --pattern --msaa
 run_gl gl-manifest none 'haptic -> 0' --frames 150 --manifest "$(printf 'Z:%s' "$stage/actions.json" | tr / '\\')"
 
 [ "$failures" -eq 0 ] && echo "the SteamVR path works for every case" || echo "$failures case(s) failed; logs in $stage"

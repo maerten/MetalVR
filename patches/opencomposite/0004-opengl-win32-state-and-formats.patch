@@ -1,13 +1,70 @@
+diff --git a/DrvOpenXR/XrBackend.cpp b/DrvOpenXR/XrBackend.cpp
+index 3e246d9..0acf81f 100644
+--- a/DrvOpenXR/XrBackend.cpp
++++ b/DrvOpenXR/XrBackend.cpp
+@@ -866,6 +866,9 @@ void XrBackend::PrepareForSessionShutdown()
+ 	for (std::unique_ptr<Compositor>& c : compositors) {
+ 		c.reset();
+ 	}
++	for (XrCompositionLayerProjectionView& pv : projectionViews) {
++		pv.subImage = {};
++	}
+ 	skybox_compositor.reset();
+ 	overlay_compositors.clear();
+ 	if (infoSet != XR_NULL_HANDLE) {
+diff --git a/DrvOpenXR/XrBackend.h b/DrvOpenXR/XrBackend.h
+index 775c088..42533f6 100644
+--- a/DrvOpenXR/XrBackend.h
++++ b/DrvOpenXR/XrBackend.h
+@@ -103,7 +103,7 @@ private:
+ 	bool usingApplicationGraphicsAPI = false;
+ 
+ 	// The views for the two main eye layers
+-	XrCompositionLayerProjectionView projectionViews[XruEyeCount];
++	XrCompositionLayerProjectionView projectionViews[XruEyeCount]{};
+ 
+ 	// Have we started rendering a frame yet? If not, calling xrEndFrame would result in an error
+ 	bool renderingFrame = false;
+diff --git a/OpenOVR/Compositor/compositor.cpp b/OpenOVR/Compositor/compositor.cpp
+index c9456b5..bd3b2cc 100644
+--- a/OpenOVR/Compositor/compositor.cpp
++++ b/OpenOVR/Compositor/compositor.cpp
+@@ -27,6 +27,14 @@ bool Compositor::CalculateViewport(const vr::VRTextureBounds_t* ptrBounds, int32
+ {
+ 	bool submitVerticallyFlipped = false;
+ 
++	if (ptrBounds && !(ptrBounds->uMin >= 0.0f && ptrBounds->uMin <= 1.0f &&
++	                   ptrBounds->uMax >= 0.0f && ptrBounds->uMax <= 1.0f &&
++	                   ptrBounds->vMin >= 0.0f && ptrBounds->vMin <= 1.0f &&
++	                   ptrBounds->vMax >= 0.0f && ptrBounds->vMax <= 1.0f &&
++	                   ptrBounds->uMin != ptrBounds->uMax && ptrBounds->vMin != ptrBounds->vMax)) {
++		ptrBounds = nullptr;
++	}
++
+ 	if (ptrBounds) {
+ 		vr::VRTextureBounds_t newBounds = *ptrBounds;
+ 		if (!supportsInvert && newBounds.vMin > newBounds.vMax) {
 diff --git a/OpenOVR/Compositor/glcompositor.cpp b/OpenOVR/Compositor/glcompositor.cpp
-index 4cfa1a2..5cf1709 100644
+index 4cfa1a2..23fb7ed 100644
 --- a/OpenOVR/Compositor/glcompositor.cpp
 +++ b/OpenOVR/Compositor/glcompositor.cpp
-@@ -32,6 +32,15 @@ typedef void(APIENTRY* PFNGLFRAMEBUFFERTEXTURE2DEXTPROC)(GLenum target, GLenum a
+@@ -31,13 +31,43 @@ typedef void(APIENTRY* PFNGLBLITFRAMEBUFFERPROC)(GLint srcX0, GLint srcY0, GLint
+ typedef void(APIENTRY* PFNGLFRAMEBUFFERTEXTURE2DEXTPROC)(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level);
  #define GL_FRAMEBUFFER 0x8D40
  #define GL_READ_FRAMEBUFFER 0x8CA8
++#define GL_DRAW_FRAMEBUFFER 0x8CA9
  #define GL_COLOR_ATTACHMENT0 0x8CE0
 +#ifndef GL_TEXTURE_BINDING_2D
 +#define GL_TEXTURE_BINDING_2D 0x8069
++#endif
++#ifndef GL_TEXTURE_2D_MULTISAMPLE
++#define GL_TEXTURE_2D_MULTISAMPLE 0x9100
++#endif
++#ifndef GL_TEXTURE_BINDING_2D_MULTISAMPLE
++#define GL_TEXTURE_BINDING_2D_MULTISAMPLE 0x9104
++#endif
++#ifndef GL_TEXTURE_SAMPLES
++#define GL_TEXTURE_SAMPLES 0x9106
 +#endif
 +#ifndef GL_READ_FRAMEBUFFER_BINDING
 +#define GL_READ_FRAMEBUFFER_BINDING 0x8CAA
@@ -15,10 +72,27 @@ index 4cfa1a2..5cf1709 100644
 +#ifndef GL_DRAW_FRAMEBUFFER_BINDING
 +#define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 +#endif
++#ifndef GL_FRAMEBUFFER_SRGB
++#define GL_FRAMEBUFFER_SRGB 0x8DB9
++#endif
++#ifndef GL_RGB8
++#define GL_RGB8 0x8051
++#endif
++#ifndef GL_SRGB8
++#define GL_SRGB8 0x8C41
++#endif
  #endif
  
  static PFNGLGETTEXTURELEVELPARAMETERIVPROC glGetTextureLevelParameteriv = nullptr;
-@@ -51,11 +60,11 @@ static void* getGlProcAddr(const char* name)
+ static PFNGLCOPYIMAGESUBDATAPROC glCopyImageSubData = nullptr;
+ static PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer = nullptr;
+ static PFNGLGENFRAMEBUFFERSPROC glGenFramebuffers = nullptr;
++typedef void(APIENTRY* PFNGLDELETEFRAMEBUFFERSPROC)(GLsizei n, const GLuint* framebuffers);
++static PFNGLDELETEFRAMEBUFFERSPROC glDeleteFramebuffers = nullptr;
+ static PFNGLBLITFRAMEBUFFERPROC glBlitFramebuffer = nullptr;
+ static PFNGLFRAMEBUFFERTEXTURE2DEXTPROC glFramebufferTexture2D = nullptr;
+ 
+@@ -51,11 +81,12 @@ static void* getGlProcAddr(const char* name)
  }
  GLCompositor::GLCompositor(GLuint initialTexture)
  {
@@ -29,63 +103,188 @@ index 4cfa1a2..5cf1709 100644
  	OOVR_ABORT("Could not get function " #x)
 -		LOAD_FUNC(glGetTextureLevelParameteriv);
 +		glGetTextureLevelParameteriv = (PFNGLGETTEXTURELEVELPARAMETERIVPROC)getGlProcAddr("glGetTextureLevelParameteriv");
++		glDeleteFramebuffers = (PFNGLDELETEFRAMEBUFFERSPROC)getGlProcAddr("glDeleteFramebuffers");
  		LOAD_FUNC(glCopyImageSubData);
  		LOAD_FUNC(glBindFramebuffer);
  		LOAD_FUNC(glGenFramebuffers);
-@@ -63,7 +72,12 @@ GLCompositor::GLCompositor(GLuint initialTexture)
+@@ -63,7 +94,28 @@ GLCompositor::GLCompositor(GLuint initialTexture)
  		LOAD_FUNC(glFramebufferTexture2D);
  	}
  #undef LOAD_FUNC
++#ifdef _WIN32
++	ownerContext = (void*)wglGetCurrentContext();
++#endif
 +	GLint prevDrawFbo = 0, prevReadFbo = 0;
 +	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
 +	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
  	glGenFramebuffers(2, fboId);
-+	glBindFramebuffer(GL_FRAMEBUFFER, prevDrawFbo);
++	glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
 +	glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
++}
++
++GLCompositor::~GLCompositor()
++{
++#ifdef _WIN32
++	if (glDeleteFramebuffers && (fboId[0] || fboId[1]) && (void*)wglGetCurrentContext() == ownerContext) {
++		glDeleteFramebuffers(2, fboId);
++	}
++#else
++	if (glDeleteFramebuffers && (fboId[0] || fboId[1])) {
++		glDeleteFramebuffers(2, fboId);
++	}
++#endif
  }
  
  void GLCompositor::ReadSwapchainImages()
-@@ -97,12 +111,14 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+@@ -97,17 +149,83 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
  	auto src = (GLuint)(intptr_t)texture->handle;
  
  	// Calculate how large the area to copy is
 -	GLsizei inputWidth, inputHeight, rawFormat;
-+	GLint prevTex2D = 0;
-+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
-+	GLsizei inputWidth = 0, inputHeight = 0, rawFormat = 0;
- 	glBindTexture(GL_TEXTURE_2D, src); // Sadly even GLES3.2 doesn't have glGetTextureLevelParameteriv which takes the image directly
- 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &inputWidth);
- 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &inputHeight);
- 	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
+-	glBindTexture(GL_TEXTURE_2D, src); // Sadly even GLES3.2 doesn't have glGetTextureLevelParameteriv which takes the image directly
+-	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &inputWidth);
+-	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &inputHeight);
+-	glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
 -	glBindTexture(GL_TEXTURE_2D, 0);
-+	glBindTexture(GL_TEXTURE_2D, prevTex2D);
++	GLsizei inputWidth = 0, inputHeight = 0, rawFormat = 0, samples = 1;
++	GLenum srcTarget = GL_TEXTURE_2D;
++#ifndef GL_TEXTURE_2D_MULTISAMPLE
++#define GL_TEXTURE_2D_MULTISAMPLE 0x9100
++#endif
++#ifndef GL_TEXTURE_BINDING_2D_MULTISAMPLE
++#define GL_TEXTURE_BINDING_2D_MULTISAMPLE 0x9104
++#endif
++#ifndef GL_TEXTURE_SAMPLES
++#define GL_TEXTURE_SAMPLES 0x9106
++#endif
++#ifndef GL_DRAW_FRAMEBUFFER
++#define GL_DRAW_FRAMEBUFFER 0x8CA9
++#endif
++#ifndef GL_FRAMEBUFFER_SRGB
++#define GL_FRAMEBUFFER_SRGB 0x8DB9
++#endif
++#ifndef GL_RGB8
++#define GL_RGB8 0x8051
++#endif
++#ifndef GL_SRGB8
++#define GL_SRGB8 0x8C41
++#endif
++
++	bool probedDsa = false;
++#ifdef SUPPORT_GL
++	if (glGetTextureLevelParameteriv) {
++		glGetTextureLevelParameteriv(src, 0, GL_TEXTURE_WIDTH, &inputWidth);
++		glGetTextureLevelParameteriv(src, 0, GL_TEXTURE_HEIGHT, &inputHeight);
++		glGetTextureLevelParameteriv(src, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
++		glGetTextureLevelParameteriv(src, 0, GL_TEXTURE_SAMPLES, &samples);
++		if (glGetError() == GL_NO_ERROR && inputWidth > 0 && inputHeight > 0) {
++			probedDsa = true;
++			if (samples > 1)
++				srcTarget = GL_TEXTURE_2D_MULTISAMPLE;
++		} else {
++			while (glGetError() != GL_NO_ERROR) {
++			}
++			inputWidth = inputHeight = rawFormat = 0;
++			samples = 1;
++		}
++	}
++#endif
++	if (!probedDsa) {
++		GLint prevTex2D = 0;
++		glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex2D);
++		glBindTexture(GL_TEXTURE_2D, src);
++		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &inputWidth);
++		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &inputHeight);
++		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
++		glBindTexture(GL_TEXTURE_2D, prevTex2D);
++		if (inputWidth == 0 || glGetError() != GL_NO_ERROR) {
++			while (glGetError() != GL_NO_ERROR) {
++			}
++			GLint prevTexMs = 0;
++			glGetIntegerv(GL_TEXTURE_BINDING_2D_MULTISAMPLE, &prevTexMs);
++			glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, src);
++			glGetTexLevelParameteriv(GL_TEXTURE_2D_MULTISAMPLE, 0, GL_TEXTURE_WIDTH, &inputWidth);
++			glGetTexLevelParameteriv(GL_TEXTURE_2D_MULTISAMPLE, 0, GL_TEXTURE_HEIGHT, &inputHeight);
++			glGetTexLevelParameteriv(GL_TEXTURE_2D_MULTISAMPLE, 0, GL_TEXTURE_INTERNAL_FORMAT, &rawFormat);
++			glGetTexLevelParameteriv(GL_TEXTURE_2D_MULTISAMPLE, 0, GL_TEXTURE_SAMPLES, &samples);
++			glBindTexture(GL_TEXTURE_2D_MULTISAMPLE, prevTexMs);
++			if (inputWidth > 0 && glGetError() == GL_NO_ERROR) {
++				srcTarget = GL_TEXTURE_2D_MULTISAMPLE;
++				if (samples < 1)
++					samples = 2;
++			} else {
++				while (glGetError() != GL_NO_ERROR) {
++				}
++			}
++		}
++	}
  
  	XrRect2Di viewport;
  
-@@ -133,6 +149,13 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+ 	submitVerticallyFlipped = CalculateViewport(bounds, inputWidth, inputHeight, false, viewport);
+-	bool useBlit = submitVerticallyFlipped;
++	bool useBlit = submitVerticallyFlipped || samples > 1 || srcTarget == GL_TEXTURE_2D_MULTISAMPLE;
+ 
+ 	CheckCreateSwapChain(viewport.extent.width, viewport.extent.height, texture->eColorSpace, rawFormat);
+ 	useBlit = useBlit || createInfo.format != createInfoFormat;
+@@ -133,16 +251,30 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
  	// Actually copy the image across
  	GLuint dst = images.at(currentIndex);
  	if (useBlit) {
+-		glBindFramebuffer(GL_FRAMEBUFFER, fboId[1]);
+-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
 +		GLint prevDrawFbo = 0, prevReadFbo = 0;
 +		glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDrawFbo);
 +		glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevReadFbo);
 +		const GLboolean scissorEnabled = glIsEnabled(GL_SCISSOR_TEST);
++		const GLboolean srgbEnabled = glIsEnabled(GL_FRAMEBUFFER_SRGB);
 +		if (scissorEnabled)
 +			glDisable(GL_SCISSOR_TEST);
++		if (srgbEnabled)
++			glDisable(GL_FRAMEBUFFER_SRGB);
 +
- 		glBindFramebuffer(GL_FRAMEBUFFER, fboId[1]);
- 		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fboId[1]);
++		glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, dst, 0);
  		glBindFramebuffer(GL_READ_FRAMEBUFFER, fboId[0]);
-@@ -141,8 +164,10 @@ void GLBaseCompositor::CopyToSwapchain(const vr::Texture_t* texture, const vr::V
+-		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, src, 0);
++		glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, srcTarget, src, 0);
+ 		glBlitFramebuffer(
  		    viewport.offset.x, viewport.offset.y, viewport.offset.x + (int)createInfo.width, viewport.offset.y + (int)createInfo.height,
  		    0, submitVerticallyFlipped ? (int)createInfo.height : 0, (int)createInfo.width, submitVerticallyFlipped ? 0 : (int)createInfo.height,
  		    GL_COLOR_BUFFER_BIT, GL_NEAREST);
 -		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 -		glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
-+		glBindFramebuffer(GL_FRAMEBUFFER, prevDrawFbo);
++		glBindFramebuffer(GL_DRAW_FRAMEBUFFER, prevDrawFbo);
 +		glBindFramebuffer(GL_READ_FRAMEBUFFER, prevReadFbo);
++		if (srgbEnabled)
++			glEnable(GL_FRAMEBUFFER_SRGB);
 +		if (scissorEnabled)
 +			glEnable(GL_SCISSOR_TEST);
  	} else {
  		glCopyImageSubData(
  		    src, GL_TEXTURE_2D, 0, viewport.offset.x, viewport.offset.y, 0, // 0 == no mipmapping, next three are xyz
+@@ -240,6 +372,9 @@ void GLBaseCompositor::CheckCreateSwapChain(int width, int height, vr::EColorSpa
+ GLuint GLBaseCompositor::NormaliseFormat(vr::EColorSpace c_space, GLsizei rawFormat)
+ {
+ 	switch (rawFormat) {
++	case GL_RGB:
++	case GL_RGB8:
++		return c_space == vr::ColorSpace_Gamma ? GL_SRGB8 : GL_RGB8;
+ 	case GL_RGBA:
+ 		return GL_RGBA8;
+ 	case GL_RGBA8:
+diff --git a/OpenOVR/Compositor/glcompositor.h b/OpenOVR/Compositor/glcompositor.h
+index 17270d4..e766e2e 100644
+--- a/OpenOVR/Compositor/glcompositor.h
++++ b/OpenOVR/Compositor/glcompositor.h
+@@ -35,8 +35,10 @@ protected:
+ class GLCompositor : public GLBaseCompositor {
+ public:
+ 	explicit GLCompositor(GLuint initialTexture);
++	~GLCompositor() override;
+ 
+ protected:
+ 	void ReadSwapchainImages() override;
++	void* ownerContext = nullptr;
+ };
+ #endif
