@@ -85,6 +85,11 @@ wine wine-array-msaa --frames 150 --array --samples 4
 wine wine-unorm --frames 150 --unorm
 wine wine-upright --frames 150 --no-quad
 wine wine-flip --frames 150 --no-quad --flip
+run wine-gl env METALVR_TEST_NAME=wine-gl METALVR_CLIENT=xr_smoke_gl.exe "$root/scripts/test-wine.sh" --frames 150
+run wine-gl-array-msaa env METALVR_TEST_NAME=wine-gl-array-msaa METALVR_CLIENT=xr_smoke_gl.exe "$root/scripts/test-wine.sh" --frames 150 --array --samples 4
+run wine-gl-unorm env METALVR_TEST_NAME=wine-gl-unorm METALVR_CLIENT=xr_smoke_gl.exe "$root/scripts/test-wine.sh" --frames 150 --unorm
+run wine-gl-upright env METALVR_TEST_NAME=wine-gl-upright METALVR_CLIENT=xr_smoke_gl.exe "$root/scripts/test-wine.sh" --frames 150 --no-quad
+run wine-gl-flip env METALVR_TEST_NAME=wine-gl-flip METALVR_CLIENT=xr_smoke_gl.exe "$root/scripts/test-wine.sh" --frames 150 --no-quad --flip
 # every Direct3D format the runtime offers: BGRA sRGB and UNORM, RGBA16F, RGB10A2, RGBA16, BGRX sRGB and UNORM
 for format in 91 87 10 24 11 93 88; do
   wine "wine-format-$format" --frames 90 --format "$format"

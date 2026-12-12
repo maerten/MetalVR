@@ -32,7 +32,7 @@ index 17fd03e..3778a4f 100644
 +	# GNU ld needs the same group (the two libraries refer to each other), and it does not read the
 +	# sources' #pragma comment(lib, ...), so the system libraries are named here.
 +	target_link_libraries(OCOVR PRIVATE -Wl,--start-group OCCore DrvOpenXR -Wl,--end-group
-+		d3d11 dxgi d3dcompiler shlwapi)
++		d3d11 dxgi d3dcompiler shlwapi opengl32 gdi32)
 +	# One self-contained DLL: no MinGW runtime DLLs to ship beside the game
 +	target_link_options(OCOVR PRIVATE -static -static-libgcc -static-libstdc++)
  else ()

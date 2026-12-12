@@ -20,6 +20,19 @@ static void say(const char* fmt, ...) {
   va_list a; va_start(a, fmt); vprintf(fmt, a); va_end(a); printf("\n"); fflush(stdout);
 }
 
+template <typename R, typename... Args>
+static R call_msvc_sret(void* obj, size_t vtable_slot, Args... args) {
+  R ret{};
+  auto vtbl = *reinterpret_cast<void***>(obj);
+  using Fn = R* (*)(void*, R*, Args...);
+  auto fn = reinterpret_cast<Fn>(vtbl[vtable_slot]);
+  R* out = fn(obj, &ret, args...);
+  if (out != &ret) {
+    say("unexpected MSVC sret return pointer at slot %zu", vtable_slot);
+  }
+  return ret;
+}
+
 int main(int argc, char** argv) {
   int frames = 150;
   bool flipped = false, manifest = false, msaa = false, typeless = false, pattern = false;
@@ -47,9 +60,9 @@ int main(int argc, char** argv) {
   float l, r, t, b;
   sys->GetProjectionRaw(vr::Eye_Left, &l, &r, &t, &b);
   say("projection raw left eye: l=%f r=%f t=%f b=%f", l, r, t, b);
-  vr::HmdMatrix34_t e = sys->GetEyeToHeadTransform(vr::Eye_Left);
+  vr::HmdMatrix34_t e = call_msvc_sret<vr::HmdMatrix34_t>(sys, 4, vr::Eye_Left);
   say("eye-to-head left: x offset %f (row0 %f %f %f)", e.m[0][3], e.m[0][0], e.m[0][1], e.m[0][2]);
-  vr::HiddenAreaMesh_t mesh = sys->GetHiddenAreaMesh(vr::Eye_Left);
+  vr::HiddenAreaMesh_t mesh = call_msvc_sret<vr::HiddenAreaMesh_t>(sys, 32, vr::Eye_Left, vr::k_eHiddenAreaMesh_Standard);
   say("hidden area mesh triangles: %u", mesh.unTriangleCount);
   char name[256] = {};
   sys->GetStringTrackedDeviceProperty(0, vr::Prop_TrackingSystemName_String, name, sizeof(name));

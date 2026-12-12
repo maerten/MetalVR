@@ -5,6 +5,7 @@
 #define XR_USE_PLATFORM_WIN32 1
 #define XR_USE_GRAPHICS_API_D3D11 1
 #define XR_USE_GRAPHICS_API_D3D12 1
+#define XR_USE_GRAPHICS_API_OPENGL 1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,6 +13,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <GL/gl.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #else

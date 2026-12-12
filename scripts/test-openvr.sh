@@ -32,6 +32,10 @@ export WINEDEBUG=${WINEDEBUG:--all}
 export GRAPHICS_BACKEND=${GRAPHICS_BACKEND:-dxmt}
 export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=d}"
 [ -d "$WINEPREFIX/drive_c/windows/system32" ] || "$wine" wineboot -u >/dev/null 2>&1
+if [ -f "$wine_root/lib/winemetalgl/x86_64-windows/opengl32.dll" ]; then
+  cp "$wine_root/lib/winemetalgl/x86_64-windows/opengl32.dll" "$WINEPREFIX/drive_c/windows/system32/opengl32.dll"
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES},opengl32=n"
+fi
 "$root/scripts/install-prefix.sh" "$wine" "$WINEPREFIX" "$win/runtime" >/dev/null || exit 2
 
 # the application, beside the DLL under the name it is linked against
@@ -41,6 +45,8 @@ cp "$api" "$stage/vrclient_x64.dll"
 cp "$root/tests/openvr/actions.json" "$root/tests/openvr/bindings_touch.json" "$stage/"
 x86_64-w64-mingw32-g++ -O1 -static -I"$headers" "$root/tests/openvr/ovr_smoke.cpp" -o "$stage/ovr_smoke.exe" \
   "$stage/vrclient_x64.dll" -ld3d11 || { echo "the OpenVR test application did not build" >&2; exit 2; }
+x86_64-w64-mingw32-g++ -O1 -static -I"$headers" "$root/tests/openvr/ovr_smoke_gl.cpp" -o "$stage/ovr_smoke_gl.exe" \
+  "$stage/vrclient_x64.dll" -lopengl32 -lgdi32 || { echo "the OpenVR OpenGL test application did not build" >&2; exit 2; }
 
 failures=0
 # waits until the server listens (a cold machine takes more than a second to start it), or has exited
@@ -52,14 +58,14 @@ wait_listening() { # daemon log, daemon pid
   done
 }
 
-run() { # name, frame-check pattern, extra grep that must match the client log (or ""), ovr_smoke arguments...
-  name=$1 pattern=$2 expect=$3
-  shift 3
+run_exe() { # exe, name, frame-check pattern, extra grep that must match the client log (or ""), args...
+  exe=$1 name=$2 pattern=$3 expect=$4
+  shift 4
   "$native/daemon/metalvrd" --driver sim --port "$port" --verbose --dump "$stage/$name.h264" \
     --snapshot "$stage/$name.png" --snapshot-frame 100 >"$stage/$name.daemon.log" 2>&1 &
   daemon=$!
   wait_listening "$stage/$name.daemon.log" "$daemon"
-  (cd "$stage" && METALVR_PORT=$port METALVR_LOG=1 "$wine" ovr_smoke.exe "$@") >"$stage/$name.client.log" 2>&1 &
+  (cd "$stage" && METALVR_PORT=$port METALVR_LOG=1 "$wine" "$exe" "$@") >"$stage/$name.client.log" 2>&1 &
   app=$!
   # an OpenComposite abort is a message box that never goes away by itself
   waited=0
@@ -97,11 +103,19 @@ run() { # name, frame-check pattern, extra grep that must match the client log (
   fi
 }
 
+run() { run_exe ovr_smoke.exe "$@"; }
+run_gl() { run_exe ovr_smoke_gl.exe "$@"; }
+
 run legacy none 'ctl1 conn=1 valid=1 ctl2 conn=1 valid=1' --frames 150
 run upright top '' --frames 150 --pattern
 run flipped bottom '' --frames 150 --pattern --flipped
 run typeless-msaa none '' --frames 150 --typeless --msaa
 run manifest none 'sim: haptic' --frames 150 --manifest "$(printf 'Z:%s' "$stage/actions.json" | tr / '\\')"
+run_gl gl-legacy none 'ctl1 conn=1 valid=1 ctl2 conn=1 valid=1' --frames 150
+run_gl gl-upright top '' --frames 150 --pattern
+run_gl gl-flipped bottom '' --frames 150 --pattern --flipped
+run_gl gl-msaa top '' --frames 150 --pattern --msaa
+run_gl gl-manifest none 'haptic -> 0' --frames 150 --manifest "$(printf 'Z:%s' "$stage/actions.json" | tr / '\\')"
 
 [ "$failures" -eq 0 ] && echo "the SteamVR path works for every case" || echo "$failures case(s) failed; logs in $stage"
 exit "$failures"

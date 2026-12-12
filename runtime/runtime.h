@@ -9,6 +9,7 @@
 #define XR_USE_PLATFORM_WIN32 1
 #define XR_USE_GRAPHICS_API_D3D11 1
 #define XR_USE_GRAPHICS_API_D3D12 1
+#define XR_USE_GRAPHICS_API_OPENGL 1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -17,6 +18,7 @@
 #endif
 #include <winsock2.h>
 #include <windows.h>
+#include <GL/gl.h>
 #include <d3d11.h>
 #include <d3d12.h>
 #else
@@ -117,6 +119,8 @@ XrResult createGraphicsBackend(const XrSessionCreateInfo *info, std::unique_ptr<
 #ifdef _WIN32
 // the Direct3D 12 backend, for a session with a Direct3D 12 binding (backend_d3d12.cpp)
 XrResult createD3D12Backend(const XrGraphicsBindingD3D12KHR &binding, std::unique_ptr<GraphicsBackend> &out);
+// the OpenGL backend, for a session with an OpenGL Win32 binding (backend_opengl.cpp)
+XrResult createOpenGLBackend(const XrGraphicsBindingOpenGLWin32KHR &binding, std::unique_ptr<GraphicsBackend> &out);
 #endif
 uint32_t platformGraphicsApi();
 

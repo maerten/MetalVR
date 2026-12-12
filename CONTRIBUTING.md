@@ -27,7 +27,7 @@ is built and what is missing.
 | Change | Where |
 |---|---|
 | OpenXR behaviour: sessions, spaces, the frame loop, actions | `runtime/` (shared by the Windows DLL and the macOS dylib) |
-| How images reach the server | `runtime/backend_d3d11.cpp`, `runtime/backend_metal.mm`, `daemon/shared_texture.mm` |
+| How images reach the server | `runtime/backend_d3d11.cpp`, `runtime/backend_d3d12.cpp`, `runtime/backend_opengl.cpp`, `runtime/backend_metal.mm`, `daemon/shared_texture.mm` |
 | What the runtime and the server say to each other | `protocol/metalvr_protocol.h`, and both sides in the same change |
 | Composition, encoding, pacing | `daemon/` |
 | A headset or transport | a `Driver` in `daemon/` (`driver.h`) |

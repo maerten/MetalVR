@@ -56,6 +56,10 @@ export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-mscoree,mshtml=d}"
 if [ ! -d "$WINEPREFIX/drive_c/windows/system32" ]; then
   "$wine" wineboot -u >/dev/null 2>&1 || true
 fi
+if [ -f "$wine_root/lib/winemetalgl/x86_64-windows/opengl32.dll" ]; then
+  cp "$wine_root/lib/winemetalgl/x86_64-windows/opengl32.dll" "$WINEPREFIX/drive_c/windows/system32/opengl32.dll"
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES},opengl32=n"
+fi
 
 # waits until the server listens (a cold machine takes more than a second to start it), or has exited
 wait_listening() { # daemon log, daemon pid

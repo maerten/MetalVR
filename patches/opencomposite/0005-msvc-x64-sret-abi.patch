@@ -1,0 +1,157 @@
+diff --git a/scripts/stubs/codegen.py b/scripts/stubs/codegen.py
+index 39cebd4..befdf20 100644
+--- a/scripts/stubs/codegen.py
++++ b/scripts/stubs/codegen.py
+@@ -6,6 +6,26 @@ from stubs.interface_spec import InterfaceSpec
+ 
+ cflag_spec = re.compile(r"\[(?P<name>\w+)\]\s*=\s*(?P<value>.*)")
+ 
++_MSVC_SRET_TYPES = {
++    "DistortionCoordinates_t",
++    "HiddenAreaMesh_t",
++    "HmdColor_t",
++    "HmdMatrix34_t",
++    "HmdMatrix44_t",
++}
++
++
++def _is_msvc_sret(return_type: str) -> bool:
++    t = return_type.strip()
++    if t.startswith("vr::"):
++        t = t[4:]
++    return t in _MSVC_SRET_TYPES
++
++
++def _sret_extra(items: str) -> str:
++    s = items.strip()
++    return f", {items}" if s and s != "void" else ""
++
+ 
+ def write_header(filename, iface):
+     header = open(filename, "w", newline='\n')
+@@ -21,31 +41,50 @@ def write_header(filename, iface):
+     header.close()
+ 
+ 
+-def _write_interface_header(fi, iface: InterfaceDef):
++def _write_proxy_class(fi, iface: InterfaceDef, base_class: str, msvc_sret: bool):
+     cname = iface.proxy_class_name()
+-
+-    fi.write(f"""
+-#include "Reimpl/{iface.base_header()}"
+-class {cname} : public {iface.namespace()}::{iface.interface()}, public CVRCommon {{
+-private:
+-    const std::shared_ptr<{iface.basename()}> base;
+-public:
+-    virtual void** _GetStatFuncList() override;
+-    virtual void Delete() override;
+-    {cname}();
+-    // Interface methods:
+-""".replace("    ", "\t").strip())
+-    # Note we're doing this strip-then-write-newline dance to get the files to be exactly the same as the old
+-    # ones as the easy way to make sure nothing breaks during the transition.
+-    # Later on this can be pulled out, a little whitespace doesn't matter.
+-    fi.write("\n")
+-
++    fi.write(f"class {cname} : public {base_class}, public CVRCommon {{\n")
++    fi.write("private:\n")
++    fi.write(f"\tconst std::shared_ptr<{iface.basename()}> base;\n")
++    fi.write("public:\n")
++    fi.write("\tvirtual void** _GetStatFuncList() override;\n")
++    fi.write("\tvirtual void Delete() override;\n")
++    fi.write(f"\t{cname}();\n")
++    fi.write("\t// Interface methods:\n")
+     for func in iface.functions:
+-        fi.write(f"\t{func.return_type} {func.name}({func.args_str()}) override;\n")
+-
++        args = func.args_str()
++        if msvc_sret and _is_msvc_sret(func.return_type):
++            fi.write(f"\t{func.return_type}* {func.name}({func.return_type}* __oovr_sret{_sret_extra(args)}) override;\n")
++        else:
++            fi.write(f"\t{func.return_type} {func.name}({args}) override;\n")
+     fi.write("};\n")
+ 
+ 
++def _write_interface_header(fi, iface: InterfaceDef):
++    cname = iface.proxy_class_name()
++    orig_base = f"{iface.namespace()}::{iface.interface()}"
++    has_sret = any(_is_msvc_sret(f.return_type) for f in iface.functions)
++
++    fi.write(f'\n#include "Reimpl/{iface.base_header()}"\n')
++    if has_sret:
++        fi.write("#if defined(_WIN64) && !defined(_MSC_VER)\n")
++        fi.write(f"class {cname}_MsvcAbiBase {{\n")
++        fi.write("public:\n")
++        for func in iface.functions:
++            args = func.args_str()
++            if _is_msvc_sret(func.return_type):
++                fi.write(f"\tvirtual {func.return_type}* {func.name}({func.return_type}* __oovr_sret{_sret_extra(args)}) = 0;\n")
++            else:
++                fi.write(f"\tvirtual {func.return_type} {func.name}({args}) = 0;\n")
++        fi.write("};\n")
++        _write_proxy_class(fi, iface, f"{cname}_MsvcAbiBase", msvc_sret=True)
++        fi.write("#else\n")
++        _write_proxy_class(fi, iface, orig_base, msvc_sret=False)
++        fi.write("#endif\n")
++    else:
++        _write_proxy_class(fi, iface, orig_base, msvc_sret=False)
++
++
+ def write_stubs(fi, iface: InterfaceSpec):
+     first_ver = iface.versions[0]
+     cls = first_ver.basename()
+@@ -101,13 +140,27 @@ std::shared_ptr<{cls}> GetCreate{getter_name}() {{
+ 
+             # Generate the code for the return, with a cast if necessary
+             return_str = "return"
++            assign_expr = f"base->{f.name}({nargs})"
+             if namespace in f.return_type:
+                 return_str += f" ({f.return_type})"
+-
+-            fi.write(f"{f.return_type} {cname}::{f.name}({f.args_str()}) {{\n"
+-                     "\tif (oovr_global_configuration.LogAllOpenVRCalls())\n"
+-                     f"\t\tOOVR_LOG(\"Entered function (from interface {ver.namespace()})\");\n"
+-                     f"\t{return_str} base->{f.name}({nargs});\n}}\n")
++                assign_expr = f"({f.return_type}) {assign_expr}"
++
++            normal_impl = (f"{f.return_type} {cname}::{f.name}({f.args_str()}) {{\n"
++                           "\tif (oovr_global_configuration.LogAllOpenVRCalls())\n"
++                           f"\t\tOOVR_LOG(\"Entered function (from interface {ver.namespace()})\");\n"
++                           f"\t{return_str} base->{f.name}({nargs});\n}}\n")
++            if _is_msvc_sret(f.return_type):
++                fi.write("#if defined(_WIN64) && !defined(_MSC_VER)\n")
++                fi.write(f"{f.return_type}* {cname}::{f.name}({f.return_type}* __oovr_sret{_sret_extra(f.args_str())}) {{\n"
++                         "\tif (oovr_global_configuration.LogAllOpenVRCalls())\n"
++                         f"\t\tOOVR_LOG(\"Entered function (from interface {ver.namespace()})\");\n"
++                         f"\t*__oovr_sret = {assign_expr};\n"
++                         "\treturn __oovr_sret;\n}\n")
++                fi.write("#else\n")
++                fi.write(normal_impl)
++                fi.write("#endif\n")
++            else:
++                fi.write(normal_impl)
+ 
+         # Generate the fntable
+         _build_fntable(fi, ver)
+@@ -129,9 +182,18 @@ def _build_fntable(fi, ver: InterfaceDef):
+     # Generate the stub functions
+     for func in ver.functions:
+         call_stmt = f"return {inst_name}->{func.name}({func.args_names()});"
+-
+-        fi.write(
+-            f"static {func.return_type} OPENVR_FNTABLE_CALLTYPE {func_name_template % func.name}({func.args_str()}) {{ {call_stmt} }}\n")
++        normal_fn = f"static {func.return_type} OPENVR_FNTABLE_CALLTYPE {func_name_template % func.name}({func.args_str()}) {{ {call_stmt} }}\n"
++        if _is_msvc_sret(func.return_type):
++            fi.write("#if defined(_WIN64) && !defined(_MSC_VER)\n")
++            fi.write(f"static {func.return_type} OPENVR_FNTABLE_CALLTYPE {func_name_template % func.name}({func.args_str()}) {{\n"
++                     f"\t{func.return_type} __oovr_ret;\n"
++                     f"\t{inst_name}->{func.name}(&__oovr_ret{_sret_extra(func.args_names())});\n"
++                     "\treturn __oovr_ret;\n}\n")
++            fi.write("#else\n")
++            fi.write(normal_fn)
++            fi.write("#endif\n")
++        else:
++            fi.write(normal_fn)
+ 
+     # Generate the array
+     fi.write("static void *%s[] = {\n" % func_array_name)

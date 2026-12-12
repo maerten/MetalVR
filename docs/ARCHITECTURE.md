@@ -31,13 +31,13 @@ MetalVR has two halves and one protocol between them.
 Everything OpenXR — instance, session state machine, spaces, the frame loop, actions — is shared
 (`instance.cpp`, `session.cpp`, `input.cpp`, `dispatch.cpp`). Only the graphics backend differs:
 
-| | Windows (`backend_d3d11.cpp`) | macOS (`backend_metal.mm`) |
-|---|---|---|
-| Extension | `XR_KHR_D3D11_enable` | `XR_KHR_metal_enable` |
-| Application-facing image | typeless D3D11 texture on the application's device: arrays and MSAA as asked | the IOSurface texture itself (single slice), or a private array texture |
-| What the server reads | one shared 2D texture per image and slice | one global IOSurface per image and slice |
-| How it gets there | copy or MSAA resolve at `xrReleaseSwapchainImage` | nothing (direct), or a blit per slice (arrays) |
-| "The GPU is done" | `D3D11_QUERY_EVENT`, which Mullion signals from the GPU | an empty command buffer on the application's queue, waited for |
+| | Windows (`backend_d3d11.cpp`) | Windows (`backend_opengl.cpp`) | macOS (`backend_metal.mm`) |
+|---|---|---|---|
+| Extension | `XR_KHR_D3D11_enable` | `XR_KHR_opengl_enable` | `XR_KHR_metal_enable` |
+| Application-facing image | typeless D3D11 texture on the application's device: arrays and MSAA as asked | a texture in the IOSurface itself (single slice, RGBA8 or RGBA16F), or an ordinary one | the IOSurface texture itself (single slice), or a private array texture |
+| What the server reads | one shared 2D texture per image and slice | one global IOSurface per image and slice, whose row 0 is the bottom (`xrEndFrame` turns its rectangles over) | one global IOSurface per image and slice |
+| How it gets there | copy or MSAA resolve at `xrReleaseSwapchainImage` | nothing (direct), or a framebuffer blit per slice | nothing (direct), or a blit per slice (arrays) |
+| "The GPU is done" | `D3D11_QUERY_EVENT`, which Mullion signals from the GPU | a mark of WineMetalGL's (`WGL_WMGL_metalvr_interop`) | an empty command buffer on the application's queue, waited for |
 
 The runtime holds no tracking or display state of its own. It asks the server.
 
@@ -129,7 +129,8 @@ Steam Frame.
 
 - OpenXR 1.0 and 1.1 core: sessions, spaces, swapchains, the frame loop, projection and quad layers, actions,
   haptics; `XR_EXT_hand_tracking`, `XR_FB_display_refresh_rate`, and the Touch Plus and Steam Frame profiles.
-- `XR_KHR_D3D11_enable` under Wine with Mullion, and `XR_KHR_metal_enable` on macOS.
+- `XR_KHR_D3D11_enable` and `XR_KHR_D3D12_enable` under Wine with Mullion, `XR_KHR_opengl_enable` under Wine with
+  WineMetalGL, and `XR_KHR_metal_enable` on macOS.
 - Hardware H.264 and HEVC encoding at a headset's resolution and refresh rate, with ALVR's foveated encoding.
 - OpenVR applications through MetalVR's SteamVR driver, or through OpenComposite: rendering, legacy and
   action-manifest input, haptics.
@@ -137,7 +138,7 @@ Steam Frame.
 
 ## What is not there yet
 
-- Graphics bindings other than Direct3D 11 (Windows) and Metal (macOS): Direct3D 12, Vulkan, OpenGL.
+- A Vulkan graphics binding.
 - Layer types beyond projection and quad (cylinder, equirect, cube); depth submitted with a projection layer is
   accepted and unused.
 - Eye tracking, passthrough for applications (the Lighthouse headsets' home shows the room with `--passthrough`),
