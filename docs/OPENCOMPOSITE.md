@@ -340,8 +340,8 @@ in a run; "source" means read from both sources and not run.
 
 ## Unverified
 
-- Games, beyond one: SUPERHOT VR (Unity, MSVC, `-force-glcore`) was played on a Quest 3 through OpenGL by the
-  OpenGL backend's contributor. `ovr_smoke` calls the methods of patch 0005 as MSVC compiles them. No interface in
+- Games, beyond one: SUPERHOT VR (Unity, MSVC, `-force-glcore`) was played on a Quest 3 through OpenGL by
+  cyan, who wrote the OpenGL backend. `ovr_smoke` calls the methods of patch 0005 as MSVC compiles them. No interface in
   `OpenVRHeaders/` declares an overloaded virtual method (checked by script), the other way the two compilers'
   vtables differ.
 - Everything marked "source" above, including the closed items that were only read and not run through
