@@ -130,7 +130,7 @@ Steam Frame.
 - OpenXR 1.0 and 1.1 core: sessions, spaces, swapchains, the frame loop, projection and quad layers, actions,
   haptics; `XR_EXT_hand_tracking`, `XR_FB_display_refresh_rate`, and the Touch Plus and Steam Frame profiles.
 - `XR_KHR_D3D11_enable` and `XR_KHR_D3D12_enable` under Wine with Mullion, `XR_KHR_opengl_enable` under Wine with
-  WineMetalGL, and `XR_KHR_metal_enable` on macOS.
+  WineMetalGL (by cyan), and `XR_KHR_metal_enable` on macOS.
 - Hardware H.264 and HEVC encoding at a headset's resolution and refresh rate, with ALVR's foveated encoding.
 - OpenVR applications through MetalVR's SteamVR driver, or through OpenComposite: rendering, legacy and
   action-manifest input, haptics.
