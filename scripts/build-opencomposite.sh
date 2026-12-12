@@ -95,16 +95,29 @@ fi
 
 # --- patches ----------------------------------------------------------------------------------------------------
 shopt -s nullglob
-for patch in "$PATCH_DIR"/*.patch; do
-  if git -C "$OC_DIR" apply --reverse --check "$patch" 2>/dev/null; then
-    say "patch already applied: $(basename "$patch")"
-  elif git -C "$OC_DIR" apply --check "$patch" 2>/dev/null; then
-    say "applying patch: $(basename "$patch")"
-    git -C "$OC_DIR" apply "$patch"
-  else
-    die "patch does not apply to OpenComposite $OC_COMMIT: $patch"
+apply_patches() {
+  local patch
+  for patch in "$PATCH_DIR"/*.patch; do
+    if git -C "$OC_DIR" apply --reverse --check "$patch" 2>/dev/null; then
+      say "patch already applied: $(basename "$patch")"
+    elif git -C "$OC_DIR" apply --check "$patch" 2>/dev/null; then
+      say "applying patch: $(basename "$patch")"
+      git -C "$OC_DIR" apply "$patch"
+    else
+      failed="$patch"
+      return 1
+    fi
+  done
+}
+if ! apply_patches; then
+  # A checkout patched by an earlier MetalVR: start again from the pinned commit. What was there is kept in a stash.
+  if [ -n "$(git -C "$OC_DIR" status --porcelain --ignore-submodules)" ]; then
+    say "the checkout has other changes than the patches now; keeping them in its git stash and patching it again"
+    git -C "$OC_DIR" -c user.name=MetalVR -c user.email=metalvr@localhost stash push --quiet --include-untracked \
+      -m "before $(basename "$failed") of $(date +%Y-%m-%d)"
   fi
-done
+  apply_patches || die "patch does not apply to OpenComposite $OC_COMMIT: $failed"
+fi
 shopt -u nullglob
 
 # --- build ------------------------------------------------------------------------------------------------------
