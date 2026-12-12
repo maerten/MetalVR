@@ -26,19 +26,21 @@ index 775c088..42533f6 100644
  	// Have we started rendering a frame yet? If not, calling xrEndFrame would result in an error
  	bool renderingFrame = false;
 diff --git a/OpenOVR/Compositor/compositor.cpp b/OpenOVR/Compositor/compositor.cpp
-index c9456b5..bd3b2cc 100644
+index c9456b5..6f01cc8 100644
 --- a/OpenOVR/Compositor/compositor.cpp
 +++ b/OpenOVR/Compositor/compositor.cpp
-@@ -27,6 +27,14 @@ bool Compositor::CalculateViewport(const vr::VRTextureBounds_t* ptrBounds, int32
+@@ -27,6 +27,16 @@ bool Compositor::CalculateViewport(const vr::VRTextureBounds_t* ptrBounds, int32
  {
  	bool submitVerticallyFlipped = false;
  
-+	if (ptrBounds && !(ptrBounds->uMin >= 0.0f && ptrBounds->uMin <= 1.0f &&
-+	                   ptrBounds->uMax >= 0.0f && ptrBounds->uMax <= 1.0f &&
-+	                   ptrBounds->vMin >= 0.0f && ptrBounds->vMin <= 1.0f &&
-+	                   ptrBounds->vMax >= 0.0f && ptrBounds->vMax <= 1.0f &&
-+	                   ptrBounds->uMin != ptrBounds->uMax && ptrBounds->vMin != ptrBounds->vMax)) {
-+		ptrBounds = nullptr;
++	// A rectangle past the texture's edge, if only by a rounding error, is refused by xrEndFrame: it is cut at the
++	// edge. One with no area, or with bounds that are not numbers, is the whole texture.
++	vr::VRTextureBounds_t inside;
++	if (ptrBounds) {
++		const auto clamp = [](float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; };
++		inside = { clamp(ptrBounds->uMin), clamp(ptrBounds->vMin), clamp(ptrBounds->uMax), clamp(ptrBounds->vMax) };
++		const float u = (inside.uMax - inside.uMin) * (float)width, v = (inside.vMax - inside.vMin) * (float)height;
++		ptrBounds = (u >= 1.0f || u <= -1.0f) && (v >= 1.0f || v <= -1.0f) ? &inside : nullptr;
 +	}
 +
  	if (ptrBounds) {

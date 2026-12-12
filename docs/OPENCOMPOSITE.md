@@ -5,7 +5,7 @@ is a replacement for that DLL which answers the game's OpenVR calls by making Op
 reach MetalVR's OpenXR runtime (`metalvr_openxr.dll`), so the chain is:
 
 ```text
-game (OpenVR, Direct3D 11) -> openvr_api.dll (OpenComposite) -> metalvr_openxr.dll -> metalvrd -> headset
+game (OpenVR, Direct3D 11 or OpenGL) -> openvr_api.dll (OpenComposite) -> metalvr_openxr.dll -> metalvrd -> headset
 ```
 
 This file records what OpenComposite needs from an OpenXR runtime, where MetalVR differs, how the DLL is built
@@ -50,6 +50,8 @@ What had to change for MinGW (OpenComposite's Windows build is written for MSVC)
 | `0001-cmake-build-with-mingw-w64.patch` | `-fvisibility=hidden` was passed to `windres`, which rejects it. The sources test `WIN32`, which GCC does not define with compiler extensions off. GNU `ld` needs the two static libraries grouped and does not read `#pragma comment(lib)`, so `d3d11 dxgi d3dcompiler shlwapi` are named. The DLL links the MinGW runtime statically. |
 | `0002-sources-compile-with-gcc-for-windows.patch` | `atlbase.h` (ATL, MSVC only) is included but not needed. `CD3D11_VIEWPORT` does not exist in MinGW's `d3d11.h`. `std::ifstream(std::wstring)` is an MSVC extension. `OOVR_ABORTF` with no arguments does not compile with GCC. `fsync` is `_commit`. `PathStripPathA` needs `shlwapi.h`. |
 | `0003-logging-construct-the-log-stream-on-first-use.patch` | Not a compile fix. The first build crashed while the DLL loaded: the static `Config` object logs from its constructor before the log's static `std::ofstream` existed. The stream is now constructed on first use. |
+| `0004-opengl-win32-state-and-formats.patch` | OpenGL games. The game's framebuffer, texture, scissor and sRGB state is put back after a copy, multisampled eye textures are resolved, `GL_RGB` textures are taken, and framebuffers are deleted only in the context that made them. For every graphics API: texture bounds past the texture's edge are cut at the edge, since `xrEndFrame` refuses such a rectangle, and a restarted session does not name the old session's swapchains. |
+| `0005-msvc-x64-sret-abi.patch` | Not a compile fix either. A C++ method that returns a structure takes its arguments in another order in MSVC's x64 ABI than in GCC's (`this` first, then the result's address), so a game's call to `GetEyeToHeadTransform` or `GetHiddenAreaMesh` crashed. The generated interface classes now take MSVC's order. |
 
 OpenComposite's CMake also wants a Vulkan SDK at `libs/vulkan` (its README points at a prebuilt archive). The
 script fills that directory, which OpenComposite's own `.gitignore` leaves out, with the Khronos headers and an
@@ -115,7 +117,7 @@ beside itself (`OpenOVR/Reimpl/BaseClientCore.cpp:56-92`), so its directory must
 
 ## What has been run
 
-`scripts/test-openvr.sh` builds `tests/openvr/ovr_smoke.cpp`, an OpenVR Direct3D 11 application, with MinGW
+`scripts/test-openvr.sh` builds `tests/openvr/ovr_smoke.cpp`, an OpenVR Direct3D 11 application, and `ovr_smoke_gl.cpp`, an OpenGL one, with MinGW
 against the OpenVR header OpenComposite carries, and runs it on the built `openvr_api.dll` under Wine with
 Mullion against `metalvrd --driver sim`. Each case must exit cleanly, have no frame rejected, and compose the
 picture it submitted.
@@ -127,10 +129,12 @@ picture it submitted.
 | `flipped` | the same with bounds `vMin` 1, `vMax` 0 composes upside down |
 | `typeless-msaa` | `R8G8B8A8_TYPELESS`, 4x multisampled game textures |
 | `manifest` | `SetActionManifestPath`: digital, vector2 and pose actions read, the haptic reaches the server |
+| `gl-legacy`, `gl-upright`, `gl-flipped`, `gl-msaa`, `gl-manifest` | the same with OpenGL textures, on WineMetalGL |
 
 Every case also goes through OpenComposite's session restarts (first `Submit`, first input use) and
-`VR_Shutdown`. All five pass on MetalSharp-Wine x86_64 (wine-11.17, Mullion 39d1e4a4, `GRAPHICS_BACKEND=dxmt`),
-2026-11-15.
+`VR_Shutdown`. The five Direct3D cases pass on MetalSharp-Wine x86_64 (wine-11.17, Mullion 39d1e4a4,
+`GRAPHICS_BACKEND=dxmt`), 2026-11-15, and all ten on MetalSharp-Wine arm64 with a WineMetalGL that has
+`WGL_WMGL_metalvr_interop`, 2026-12-12.
 
 Not run: a real game, an MSVC-built caller, a real headset (ALVR driver), overlays, the skybox path, 10- and
 16-bit game textures, side-by-side textures, a headset that is absent or connects late.
@@ -336,12 +340,10 @@ in a run; "source" means read from both sources and not run.
 
 ## Unverified
 
-- MinGW GCC's Win64 C++ member `sret` ABI (`RCX = sret, RDX = this`) differs from MSVC (`RCX = this, RDX = sret`)
-  for struct-returning virtual methods (`HmdMatrix34_t`, `HmdMatrix44_t`, `HiddenAreaMesh_t`, `HmdColor_t`,
-  `DistortionCoordinates_t`). `patches/opencomposite/0005-msvc-x64-sret-abi.patch` adapts generated proxy
-  vtables on `_WIN64 && !defined(_MSC_VER)` to match MSVC callers such as Unity (`UnityPlayer.dll`).
-- OpenVR interface virtual destructors / overloads: no OpenVR interface in `OpenVRHeaders/` declares an
-  overloaded virtual method (checked by script).
+- Games, beyond one: SUPERHOT VR (Unity, MSVC, `-force-glcore`) was played on a Quest 3 through OpenGL by the
+  OpenGL backend's contributor. `ovr_smoke` calls the methods of patch 0005 as MSVC compiles them. No interface in
+  `OpenVRHeaders/` declares an overloaded virtual method (checked by script), the other way the two compilers'
+  vtables differ.
 - Everything marked "source" above, including the closed items that were only read and not run through
   OpenComposite.
 - The ALVR driver: a headset that connects late, is taken off, or disconnects mid-game.

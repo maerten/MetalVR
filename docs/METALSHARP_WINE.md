@@ -7,7 +7,7 @@ Mullion patch.
 
 | File | Where | Notes |
 |---|---|---|
-| `metalvr_openxr.dll`, `metalvr_openxr.json` | a directory of the bundle, e.g. `share/metalsharp/metalvr/x86_64-windows/` | one self-contained x86_64 DLL; imports only `KERNEL32`, `WS2_32`, `dxgi` and the UCRT |
+| `metalvr_openxr.dll`, `metalvr_openxr.json` | a directory of the bundle, e.g. `share/metalsharp/metalvr/x86_64-windows/` | one self-contained x86_64 DLL; imports only `KERNEL32`, `USER32`, `GDI32`, `WS2_32`, `dxgi`, `OPENGL32` and the UCRT |
 | `metalvrd` | the bundle's `MacOS/` or `libexec/` | native arm64; links ALVR's `server_core` when built with it |
 | `openvr_api.dll` (OpenComposite) | beside the above, as its own GPLv3 component | only for SteamVR games; see [OPENCOMPOSITE.md](OPENCOMPOSITE.md) |
 
@@ -32,7 +32,9 @@ HKLM\SOFTWARE\Khronos\OpenXR\1
 2. The game must be on the Mullion lane. On MetalSharp-Wine x86_64 as shipped that is `GRAPHICS_BACKEND=dxmt`
    in the game's environment or `launch.env` (the runtime this was tested on routed Direct3D to Mullion for
    `dxmt` and not for `mullion`). On wined3d, DXVK or D3DMetal the runtime's swapchains cannot be
-   shared and `xrCreateSwapchain` fails with a log line saying that Mullion is needed.
+   shared and `xrCreateSwapchain` fails with a log line saying that Mullion is needed. An OpenGL game needs
+   WineMetalGL instead, newer than 4.7.1 (`WGL_WMGL_metalvr_interop`); with Wine's own OpenGL (`OPENGL_BACKEND=wine`)
+   `xrCreateSession` fails with a log line saying so.
 3. The runtime reads these from the game's environment:
 
    | Variable | Effect |
