@@ -95,7 +95,10 @@ commands) and `metalvrd --panel-check MODEL OUT.png`
 `metalvrd --survive-check sim` runs libsurvive on its own simulated room and checks the poses that come out;
 `build/native/tests/rift_s_tracking_check` moves a synthetic Rift S through a textured room and checks the path
 Basalt tracks from its rendered camera frames and IMU against the true one; and
-`metalvrd --passthrough-check` draws an Index's home with a test camera picture, and `metalvrd --upscale-check`
+`metalvrd --passthrough-check` draws an Index's home with a test camera picture, `metalvrd --home-check` the home a
+streamed headset is sent, `metalvrd --panel-home-check` the home and the controllers as the panel of a headset on the
+Mac's display gets them, `metalvrd --window-check` a program's window in the home and what the controllers tell it, and
+`metalvrd --upscale-check`
 scales eyes rendered at 2/3 of the headset's size up with MetalFX (8-bit sRGB and float, one of them mirrored,
 after frames of another size) and checks every pixel lands where it belongs, and that changing layers and sizes
 make no new scalers. The simulated headset tracks hands,

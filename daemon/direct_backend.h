@@ -124,7 +124,8 @@ DirectModel psvr2Model(const std::array<float, 8> &calibration);
 // the lens-check grid for `model` with the head straight ahead, drawn as the headset is drawn, into a panel-sized
 // BGRA picture (driver_rift.mm): the lens models checked without a headset (metalvrd --panel-check)
 // With `passthrough`, the home instead, showing a stereo camera picture red on the left and blue on the right.
+// With `hands`, the home with those controllers in front of a head at its origin, and the logo at `logo` (loadHomeLogo).
 bool drawTestPanel(const DirectModel &model, uint32_t width, uint32_t height, std::vector<uint8_t> &bgra,
-                   bool passthrough = false);
+                   bool passthrough = false, const mvr_controller_state *hands = nullptr, const std::string &logo = "");
 
 } // namespace metalvr

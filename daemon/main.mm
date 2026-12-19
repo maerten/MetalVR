@@ -3,6 +3,8 @@
 #import <AppKit/AppKit.h>
 #import <Foundation/Foundation.h>
 
+#include <algorithm>
+#include <cmath>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -10,6 +12,7 @@
 #include <thread>
 
 #import <CoreGraphics/CoreGraphics.h>
+#import <IOSurface/IOSurface.h>
 #import <ImageIO/ImageIO.h>
 
 #include <chrono>
@@ -20,8 +23,12 @@
 #include "direct_backend.h"
 #include "psvr2_protocol.h"
 #include "driver.h"
+#include "headset_audio.h"
 #include "foveation.h"
 #include "headsets.h"
+#include "home.h"
+#include "home_panel.h"
+#include "metalvr_math.h"
 #include "lighthouse_protocol.h"
 #include "lighthouse_tracking.h"
 #include "server.h"
@@ -65,6 +72,7 @@ void usage() {
       "                           adb on PATH)\n"
       "  --foveated-encoding      alvr: squeeze each eye toward its edges before encoding, as ALVR's foveated\n"
       "                           encoding does (its shape from ALVR's settings); fewer pixels for the headset\n"
+      "  --no-home                alvr: send the headset nothing between applications, instead of the home\n"
       "  --verbose                log per-swapchain and per-interval detail\n"
       "rift, lighthouse and psvr2:\n"
       "  --ipd MM                 the distance between the eyes (default: the headset's lens separation)\n"
@@ -74,8 +82,8 @@ void usage() {
       "                           2 3264x1632@90, 3 3680x1836@90; 4 and 5, 4896x2448, need DSC)\n"
       "  --test-scene             between applications, a grid for checking the lens correction instead of\n"
       "                           the home\n"
-      "  --home-logo PATH         the logo the home shows (default: ../share/metalvr/home-logo.png beside\n"
-      "                           metalvrd)\n"
+      "  --home-logo PATH         the logo the home shows, on a streamed headset too (default:\n"
+      "                           ../share/metalvr/home-logo.png beside metalvrd)\n"
       "simulated headset, rift, lighthouse and psvr2:\n"
       "  --eye WxH                per-eye render size (default 1440x1584; the others: the headset's)\n"
       "simulated headset:\n"
@@ -84,11 +92,18 @@ void usage() {
       "  --bitrate MBPS           (default 30)\n"
       "  --dump FILE              write the encoded stream as Annex B\n"
       "  --no-animate             hold the head and controllers still\n"
+      "  --sim-hand FILE          move the right hand as FILE says: x y z yaw pitch trigger stick-x stick-y buttons\n"
+      "  --home                   between applications, the home a streamed headset is sent\n"
       "testing:\n"
       "  --snapshot FILE.png      write one composed frame as a PNG\n"
       "  --snapshot-frame N       which composed frame (default 30)\n"
       "  --exit-after-session     quit when the client that ran a session disconnects\n"
       "  --passthrough-check      draw an Index's home with a test camera picture, check each eye, and exit\n"
+      "  --home-check [PNG [MODEL]] draw the home a streamed headset is sent, with the controllers of MODEL (quest-3s),\n"
+      "                           check each eye, write it, and exit\n"
+      "  --panel-home-check MODEL [PNG] draw the home as the panel of rift-cv1, rift-s, index or psvr2 gets it, with its\n"
+      "                           controllers, and exit\n"
+      "  --audio-check            send tones as two games would, check what a headset would be sent, and exit\n"
       "  --survive-check [sim]    start libsurvive (Lighthouse positions) for a few seconds, list what it tracks;\n"
       "                           sim: its simulated device and base stations, which must be tracked\n"
       "  --foveation-check        squeeze a test picture for foveated encoding on the GPU, check it, and exit\n"
@@ -99,13 +114,30 @@ void usage() {
       MVR_DEFAULT_PORT, MVR_PORT_ENV);
 }
 
-// --panel-check: the lens-check grid for a headset's model, drawn as the headset is drawn but into a picture; each
-// eye's straight-ahead mark (the red dot of the grid) must be inside that eye's part of the panel. The Lighthouse
-// headsets' lenses come from their firmware: here a stand-in lens, barrel-shaped, with the model's layout.
-int panelCheck(const std::string &key, const std::string &png) {
+void writePng(std::vector<uint8_t> &bgra, uint32_t width, uint32_t height, const std::string &png) {
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(bgra.data(), width, height, 8, width * 4, space,
+                                               static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) |
+                                                   static_cast<uint32_t>(kCGBitmapByteOrder32Little));
+  CGImageRef image = context ? CGBitmapContextCreateImage(context) : nullptr;
+  CGImageDestinationRef out = image ? CGImageDestinationCreateWithURL(
+                                          (__bridge CFURLRef)[NSURL fileURLWithPath:@(png.c_str())],
+                                          CFSTR("public.png"), 1, nullptr)
+                                    : nullptr;
+  if (out) {
+    CGImageDestinationAddImage(out, image, nullptr);
+    CGImageDestinationFinalize(out);
+    CFRelease(out);
+  }
+  CGImageRelease(image);
+  if (context)
+    CGContextRelease(context);
+  CGColorSpaceRelease(space);
+}
+
+// a headset drawn on this Mac's display, with a lens as one that is not there has it, and its panel's size
+bool panelModel(const std::string &key, DirectModel &model, uint32_t &width, uint32_t &height) {
   const uint32_t headset = headsetFromKey(key);
-  DirectModel model;
-  uint32_t width = 0, height = 0;
   if (headset == MVR_HEADSET_RIFT_CV1) {
     model = riftCv1Model();
     width = 2160, height = 1200;
@@ -140,9 +172,20 @@ int panelCheck(const std::string &key, const std::string &png) {
     model = lighthouseModel(config, 2);
     width = static_cast<uint32_t>(config.eye_width * 2), height = static_cast<uint32_t>(config.eye_height);
   } else {
-    std::fprintf(stderr, "--panel-check: %s is not a headset drawn on this Mac's display\n", key.c_str());
-    return 2;
+    std::fprintf(stderr, "%s is not a headset drawn on this Mac's display\n", key.c_str());
+    return false;
   }
+  return true;
+}
+
+// --panel-check: the lens-check grid for a headset's model, drawn as the headset is drawn but into a picture; each
+// eye's straight-ahead mark (the red dot of the grid) must be inside that eye's part of the panel. The Lighthouse
+// headsets' lenses come from their firmware: here a stand-in lens, barrel-shaped, with the model's layout.
+int panelCheck(const std::string &key, const std::string &png) {
+  DirectModel model;
+  uint32_t width = 0, height = 0;
+  if (!panelModel(key, model, width, height))
+    return 2;
   std::vector<uint8_t> bgra;
   if (!drawTestPanel(model, width, height, bgra)) {
     std::fprintf(stderr, "--panel-check: drawing failed\n");
@@ -172,27 +215,238 @@ int panelCheck(const std::string &key, const std::string &png) {
                 100.0 * lit / (static_cast<double>(w) * h), ok ? "ok" : "FAIL");
     failures += !ok;
   }
-  if (!png.empty()) {
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef context = CGBitmapContextCreate(bgra.data(), width, height, 8, width * 4, space,
-                                                 static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) |
-                                                     static_cast<uint32_t>(kCGBitmapByteOrder32Little));
-    CGImageRef image = context ? CGBitmapContextCreateImage(context) : nullptr;
-    CGImageDestinationRef out = image ? CGImageDestinationCreateWithURL(
-                                            (__bridge CFURLRef)[NSURL fileURLWithPath:@(png.c_str())],
-                                            CFSTR("public.png"), 1, nullptr)
-                                      : nullptr;
-    if (out) {
-      CGImageDestinationAddImage(out, image, nullptr);
-      CGImageDestinationFinalize(out);
-      CFRelease(out);
-    }
-    CGImageRelease(image);
-    if (context)
-      CGContextRelease(context);
-    CGColorSpaceRelease(space);
-  }
+  if (!png.empty())
+    writePng(bgra, width, height, png);
   std::printf("%s: %s panel %ux%u\n", failures ? "FAILED" : "PASSED", key.c_str(), width, height);
+  return failures ? 1 : 0;
+}
+
+// a controller's state as it is reported for that kind: the Index's grip pose is the controller's own frame
+void holdAs(HomeControllers kind, int hand, mvr_controller_state &c) {
+  if (kind == HomeControllers::Index)
+    c.grip = poseMul(c.grip, poseInverse({quatAxisAngle({1, 0, 0}, 0.3595f), {hand == 0 ? 0.007f : -0.007f, 0.0f, 0.102f}}));
+}
+
+// --panel-home-check: the home as the panel of a headset on this Mac's display gets it, through its lens, with its
+// controllers held up and the right one's A button and trigger pressed; both eyes must show them: the space where they
+// are drawn is brighter than the space beside them
+int panelHomeCheck(const std::string &logo, const std::string &key, const std::string &png) {
+  DirectModel model;
+  uint32_t width = 0, height = 0;
+  if (!panelModel(key, model, width, height))
+    return 2;
+  mvr_controller_state hands[2]{};
+  for (int hand = 0; hand < 2; ++hand) {
+    hands[hand].flags = MVR_CONTROLLER_CONNECTED | MVR_CONTROLLER_POSE_VALID;
+    hands[hand].grip = {quatAxisAngle({1, 0, 0}, 0.9f), {hand == 0 ? -0.1f : 0.1f, -0.14f, -0.34f}};
+    hands[hand].aim = poseMul(hands[hand].grip, {quatAxisAngle({1, 0, 0}, -1.047f), {0.0f, -0.025f, -0.085f}});
+    holdAs(homeControllers(model.headset, model.controllers), hand, hands[hand]);
+  }
+  hands[1].buttons = MVR_BUTTON_PRIMARY;
+  hands[1].trigger = 1;
+  std::vector<uint8_t> bgra;
+  if (!drawTestPanel(model, width, height, bgra, false, hands, logo)) {
+    std::fprintf(stderr, "--panel-home-check: drawing failed\n");
+    return 1;
+  }
+  // the same without controllers: what differs is them
+  std::vector<uint8_t> empty;
+  mvr_controller_state none[2]{};
+  if (!drawTestPanel(model, width, height, empty, false, none, logo)) {
+    std::fprintf(stderr, "--panel-home-check: drawing failed\n");
+    return 1;
+  }
+  int failures = 0;
+  for (uint32_t eye = 0; eye < 2; ++eye) {
+    uint64_t covered = 0, lit = 0;
+    const uint32_t w = model.portrait_eyes ? width : width / 2, h = model.portrait_eyes ? height / 2 : height;
+    for (uint32_t y = 0; y < h; ++y)
+      for (uint32_t x = 0; x < w; ++x) {
+        const size_t at = model.portrait_eyes ? (static_cast<size_t>(y + eye * h) * width + x) * 4
+                                              : (static_cast<size_t>(y) * width + x + eye * w) * 4;
+        const uint8_t *p = &bgra[at], *q = &empty[at];
+        const int d = std::max({std::abs(p[0] - q[0]), std::abs(p[1] - q[1]), std::abs(p[2] - q[2])});
+        covered += d > 8;
+        lit += p[0] > 130 && p[2] > 90 && p[1] < p[0] - 25 && p[1] < p[2] && d > 60;
+      }
+    const double share = 100.0 * covered / (static_cast<double>(w) * h);
+    const bool ok = share > 1.0 && share < 40.0 && lit > 100;
+    std::printf("%s eye: controllers on %.1f%% of it, %llu lit pixels: %s\n", eye == 0 ? "left" : "right", share,
+                static_cast<unsigned long long>(lit), ok ? "ok" : "FAIL");
+    failures += !ok;
+  }
+  if (!png.empty())
+    writePng(bgra, width, height, png);
+  std::printf("%s: the home on a %s panel %ux%u\n", failures ? "FAILED" : "PASSED", key.c_str(), width, height);
+  return failures ? 1 : 0;
+}
+
+// the picture of a window to put in the home: the file's, or a light field with a dark frame
+IOSurfaceRef windowPicture(const std::string &path, uint32_t width, uint32_t height) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+  NSDictionary *properties = @{
+    (id)kIOSurfaceWidth : @(width),
+    (id)kIOSurfaceHeight : @(height),
+    (id)kIOSurfaceBytesPerElement : @4,
+    (id)kIOSurfacePixelFormat : @((uint32_t)'BGRA'),
+    (id)kIOSurfaceIsGlobal : @YES,
+  };
+#pragma clang diagnostic pop
+  IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+  if (!surface)
+    return nullptr;
+  IOSurfaceLock(surface, 0, nullptr);
+  CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(
+      IOSurfaceGetBaseAddress(surface), width, height, 8, IOSurfaceGetBytesPerRow(surface), space,
+      static_cast<uint32_t>(kCGImageAlphaNoneSkipFirst) | static_cast<uint32_t>(kCGBitmapByteOrder32Little));
+  const CGRect all = CGRectMake(0, 0, width, height);
+  CGContextSetRGBFillColor(context, 0.1, 0.1, 0.1, 1);
+  CGContextFillRect(context, all);
+  CGContextSetRGBFillColor(context, 0.2, 0.8, 0.3, 1);
+  CGContextFillRect(context, CGRectInset(all, 80, 80));
+  if (!path.empty()) {
+    NSImage *image = [[NSImage alloc] initWithContentsOfFile:@(path.c_str())];
+    if (CGImageRef picture = [image CGImageForProposedRect:nullptr context:nil hints:nil])
+      CGContextDrawImage(context, all, picture);
+  }
+  CGContextRelease(context);
+  CGColorSpaceRelease(space);
+  IOSurfaceUnlock(surface, 0, nullptr);
+  return surface;
+}
+
+// --window-check: a program's window in the home (home_panel.h): what pointing, pressing and the thumbstick tell the
+// program, and that a headset on this Mac's display shows it in both eyes
+int windowCheck(const std::string &logo, const std::string &key, const std::string &png, const std::string &picture) {
+  DirectModel model;
+  uint32_t width = 0, height = 0;
+  if (!panelModel(key, model, width, height))
+    return 2;
+  constexpr uint32_t kW = 2240, kH = 1440;
+  IOSurfaceRef surface = windowPicture(picture, kW, kH);
+  HomePanel &panel = HomePanel::shared();
+  panel.setDevice(MTLCreateSystemDefaultDevice());
+  mvr_panel_open_request open{kW, kH, 2.0f, 1, {surface ? IOSurfaceGetID(surface) : 0}};
+  int failures = 0;
+  const auto expect = [&](bool good, const char *what) {
+    std::printf("%s: %s\n", what, good ? "ok" : "FAIL");
+    failures += !good;
+  };
+  expect(panel.open(1, open) && !panel.open(2, open), "one program has the panel");
+
+  mvr_panel_poll_response response{};
+  const auto poll = [&] {
+    response = {};
+    return panel.poll(1, {0, 1}, response);
+  };
+  const auto heard = [&](uint32_t type) -> const mvr_panel_event * {
+    const mvr_panel_event *last = nullptr;
+    for (uint32_t i = 0; i < response.event_count; ++i)
+      if (response.events[i].type == type)
+        last = &response.events[i];
+    return last;
+  };
+  expect(poll() && response.serial == 1 && !(response.flags & MVR_PANEL_VISIBLE), "nobody looks at it yet");
+
+  // the right hand points at a place of the window, in its own points
+  mvr_pose aim[2]{};
+  mvr_controller_state state[2]{};
+  const auto pointAt = [&](float x, float y) {
+    const mvr_vec3 from{0.2f, -0.3f, -0.3f};
+    const float w = 2.35f, h = w * kH / kW;
+    const mvr_vec3 to{(x / 1120 - 0.5f) * w, -0.12f + (0.5f - y / 720) * h, -1.75f};
+    const mvr_vec3 d{to.x - from.x, to.y - from.y, to.z - from.z};
+    const float length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    aim[1] = {quatMul(quatAxisAngle({0, 1, 0}, std::atan2(-d.x, -d.z)), quatAxisAngle({1, 0, 0}, std::asin(d.y / length))),
+              from};
+    state[1].flags = MVR_CONTROLLER_CONNECTED | MVR_CONTROLLER_POSE_VALID;
+    state[1].aim = aim[1];
+  };
+  HomeUniforms home{};
+  uint32_t ticks = 0;
+  int64_t now = nowNs() - 5'000'000'000; // a clock of its own, which stays behind the one the pictures below go by
+  const auto frame = [&] {
+    now += 10'000'000;
+    return panel.frame(aim, state, now, home, ticks);
+  };
+  const auto at = [](const mvr_panel_event *e, float x, float y) {
+    return e && std::fabs(e->x - x) < 1.0f && std::fabs(e->y - y) < 1.0f;
+  };
+  pointAt(300, 200);
+  expect(frame() && poll() && at(heard(MVR_PANEL_MOVE), 300, 200),
+         "the pointer is where the controller points");
+  state[1].trigger = 1;
+  frame();
+  const bool ticked = ticks == 2;
+  pointAt(304, 203); // as a hand does while it pulls the trigger
+  frame();
+  expect(poll() && ticked && at(heard(MVR_PANEL_DOWN), 300, 200) &&
+             heard(MVR_PANEL_DOWN) == &response.events[response.event_count - 1],
+         "the trigger presses there");
+  state[1].trigger = 0;
+  frame();
+  expect(poll() && at(heard(MVR_PANEL_UP), 300, 200), "and lets go in the same place");
+  state[1].trigger = 1;
+  frame();
+  pointAt(500, 200);
+  frame();
+  expect(poll() && at(heard(MVR_PANEL_MOVE), 500, 200), "pointing elsewhere while pressing drags");
+  state[1].trigger = 0;
+  state[1].thumbstick_y = -1;
+  frame();
+  expect(poll() && heard(MVR_PANEL_UP) && heard(MVR_PANEL_SCROLL) && heard(MVR_PANEL_SCROLL)->dy < -5,
+         "the thumbstick scrolls");
+  state[1].thumbstick_y = 0;
+  state[1].buttons = MVR_BUTTON_SECONDARY;
+  frame();
+  frame();
+  expect(poll() && heard(MVR_PANEL_BACK) && response.event_count <= 3, "B goes back, once");
+  state[1].buttons = 0;
+  pointAt(-400, 200);
+  frame();
+  expect(poll() && heard(MVR_PANEL_LEAVE), "pointing beside it takes the pointer away");
+  state[1].trigger = 1;
+  frame();
+  pointAt(300, 200);
+  frame();
+  expect(poll() && !heard(MVR_PANEL_DOWN), "a press from beside it does nothing on it");
+  // the home went away with the trigger down: what was pressed for a game must not press something here
+  now += 1'000'000'000;
+  frame();
+  frame();
+  expect(poll() && !heard(MVR_PANEL_DOWN), "nor does one held since before the home came back");
+  state[1].trigger = 0;
+
+  std::vector<uint8_t> bgra;
+  for (int i = 0; i < 6; ++i) { // it fades in
+    if (!drawTestPanel(model, width, height, bgra, false, state, logo)) {
+      std::fprintf(stderr, "--window-check: drawing failed\n");
+      return 1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  }
+  expect(poll() && (response.flags & MVR_PANEL_VISIBLE), "its program hears that it is seen");
+  for (uint32_t eye = 0; eye < 2 && picture.empty(); ++eye) {
+    const uint32_t w = model.portrait_eyes ? width : width / 2, h = model.portrait_eyes ? height / 2 : height;
+    uint64_t green = 0;
+    for (uint32_t y = 0; y < h; ++y)
+      for (uint32_t x = 0; x < w; ++x) {
+        const uint8_t *p = &bgra[model.portrait_eyes ? (static_cast<size_t>(y + eye * h) * width + x) * 4
+                                                     : (static_cast<size_t>(y) * width + x + eye * w) * 4];
+        green += p[1] > 150 && p[0] < 130 && p[2] < 110;
+      }
+    const double share = 100.0 * green / (static_cast<double>(w) * h);
+    std::printf("%s eye: the window on %.1f%% of it\n", eye ? "right" : "left", share);
+    expect(share > 8 && share < 60, "it is in the home");
+  }
+  if (!png.empty())
+    writePng(bgra, width, height, png);
+  panel.close(1);
+  expect(!poll() && !frame(), "and is gone with its program");
+  CFRelease(surface);
+  std::printf("%s: a window in the home of a %s\n", failures ? "FAILED" : "PASSED", key.c_str());
   return failures ? 1 : 0;
 }
 
@@ -465,6 +719,87 @@ int passthroughCheck() {
   return ok ? 0 : 1;
 }
 
+// --home-check: the home a Quest 3S is sent, with the head level and its controllers held up, the right one's A button and
+// trigger pressed; both eyes must show the logo ahead, the space must have its stars, and the controllers must be there
+int homeCheck(const std::string &logo, const std::string &png, const std::string &key) {
+  const uint32_t headset = headsetFromKey(key);
+  const HomeControllers kind = homeControllers(headset, mvr_describe_headset(headset)->controllers);
+  const HeadsetSpec &spec = headsetSpec(MVR_HEADSET_QUEST_3S);
+  const uint32_t w = spec.eye_width, h = spec.eye_height;
+  id<MTLDevice> device = MTLCreateSystemDefaultDevice();
+  Compositor compositor(device);
+  StreamedHome home(device, logo);
+  if (!home.ready() || !compositor.configure(w * 2, h)) {
+    std::printf("FAILED: no home\n");
+    return 1;
+  }
+  mvr_tracking_response tracking{};
+  tracking.head = {{0, 0, 0, 1}, {0, 1.6f, 0}};
+  for (int eye = 0; eye < 2; ++eye) {
+    tracking.views[eye].pose = {{0, 0, 0, 1}, {eye ? 0.032f : -0.032f, 1.6f, 0}};
+    tracking.views[eye].fov = spec.fov[eye];
+  }
+  tracking.controllers[0].flags = MVR_CONTROLLER_CONNECTED | MVR_CONTROLLER_POSE_VALID;
+  // held up with the face toward the eyes: the aim pose is the grip pose turned down by 40 degrees and moved forward
+  tracking.controllers[0].grip = {quatAxisAngle({1, 0, 0}, 1.2f), {-0.1f, 1.35f, -0.34f}};
+  tracking.controllers[0].aim = poseMul(tracking.controllers[0].grip,
+                                        {quatAxisAngle({1, 0, 0}, -0.698f), {0.0f, -0.025f, -0.085f}});
+  tracking.controllers[1] = tracking.controllers[0];
+  tracking.controllers[1].grip.position.x = tracking.controllers[1].aim.position.x = 0.1f;
+  tracking.controllers[1].buttons = MVR_BUTTON_PRIMARY;
+  tracking.controllers[1].trigger = 1;
+  for (int hand = 0; hand < 2; ++hand)
+    holdAs(kind, hand, tracking.controllers[hand]);
+  const int64_t first = nowNs();
+  ComposeFrame frame;
+  bool drawn = home.draw(tracking, w, h, kind, frame);
+  const int64_t begin = nowNs();
+  for (int i = 0; i < 20 && drawn; ++i)
+    drawn = home.draw(tracking, w, h, kind, frame);
+  const double each_ms = (nowNs() - begin) / 20e6;
+  CVPixelBufferRef buffer = drawn ? compositor.compose(frame) : nullptr;
+  if (!buffer) {
+    std::printf("FAILED: drawing\n");
+    return 1;
+  }
+  if (!png.empty() && !writePixelBufferPNG(buffer, png.c_str()))
+    std::printf("could not write %s\n", png.c_str());
+  CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+  const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddress(buffer));
+  const size_t stride = CVPixelBufferGetBytesPerRow(buffer);
+  // the share of bright pixels in a rectangle of an eye, given in tangents (x right, y up)
+  const auto bright = [&](int eye, float x0, float x1, float y0, float y1, int threshold) {
+    const mvr_fov &fov = spec.fov[eye];
+    const float tl = std::tan(fov.left), tr = std::tan(fov.right), tu = std::tan(fov.up), td = std::tan(fov.down);
+    const auto px = [&](float t) { return static_cast<int>((t - tl) / (tr - tl) * w); };
+    const auto py = [&](float t) { return static_cast<int>((tu - t) / (tu - td) * h); };
+    uint64_t lit = 0, all = 0;
+    for (int y = std::max(0, py(y1)); y < std::min<int>(h, py(y0)); ++y)
+      for (int x = std::max(0, px(x0)); x < std::min<int>(w, px(x1)); ++x) {
+        const uint8_t *p = base + y * stride + (eye * w + x) * 4;
+        ++all;
+        lit += std::max({p[0], p[1], p[2]}) > threshold;
+      }
+    return all ? static_cast<double>(lit) / all : 0.0;
+  };
+  const bool has_logo = logo.empty() ? loadHomeLogo(device, logo) != nil : true;
+  bool ok = true;
+  for (int eye = 0; eye < 2; ++eye) {
+    const double middle = bright(eye, -0.38f, 0.38f, -0.08f, 0.12f, 100);
+    const double sky = bright(eye, -0.8f, 0.8f, 0.3f, 0.9f, 60);
+    const double hand = bright(eye, -0.5f, 0.1f, -0.85f, -0.35f, 30);
+    const bool good = (!has_logo || middle > 0.05) && sky > 0.0002 && sky < 0.2 && hand > 0.005;
+    ok = ok && good;
+    std::printf("%s eye: logo %.1f%%, stars %.2f%%, controller %.1f%%%s\n", eye ? "right" : "left", middle * 100,
+                sky * 100, hand * 100, good ? "" : "  <- wrong");
+  }
+  CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+  CVPixelBufferRelease(buffer);
+  std::printf("%s: the home at %ux%u per eye, %.1f ms a frame after %.0f ms the first time%s\n",
+              ok ? "PASSED" : "FAILED", w, h, each_ms, (begin - first) / 1e6, has_logo ? "" : " (no logo)");
+  return ok ? 0 : 1;
+}
+
 // --survive-check: libsurvive started in this process for a few seconds, as the Lighthouse driver starts it, and
 // stopped again; what it tracks (nothing without a headset and base stations) is listed
 int surviveCheck(bool simulated) {
@@ -522,6 +857,7 @@ int main(int argc, char **argv) {
         [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES) firstObject];
     alvr.config_dir = std::string(support.UTF8String) + "/MetalVR";
 
+    bool home = false, no_home = false;
     for (int i = 1; i < argc; ++i) {
       const std::string arg = argv[i];
       const auto value = [&]() -> const char * {
@@ -563,7 +899,11 @@ int main(int argc, char **argv) {
       } else if (arg == "--test-scene")
         rift.test_scene = true;
       else if (arg == "--home-logo")
-        rift.home_logo = value();
+        rift.home_logo = server_options.home_logo = value();
+      else if (arg == "--home")
+        home = true;
+      else if (arg == "--no-home")
+        no_home = true;
       else if (arg == "--ipd")
         rift.ipd = static_cast<float>(std::atof(value())) / 1000.0f;
       else if (arg == "--passthrough")
@@ -593,6 +933,8 @@ int main(int argc, char **argv) {
         sim.bitrate_bps = static_cast<uint64_t>(std::atof(value()) * 1e6);
       else if (arg == "--dump")
         sim.dump_path = value();
+      else if (arg == "--sim-hand")
+        sim.hand_path = value();
       else if (arg == "--no-animate")
         sim.animate = false;
       else if (arg == "--snapshot")
@@ -601,12 +943,22 @@ int main(int argc, char **argv) {
         server_options.snapshot_frame = static_cast<uint32_t>(std::atoi(value()));
       else if (arg == "--passthrough-check")
         return passthroughCheck();
+      else if (arg == "--home-check")
+        return homeCheck(server_options.home_logo, i + 1 < argc ? argv[i + 1] : "", i + 2 < argc ? argv[i + 2] : "quest-3s");
+      else if (arg == "--audio-check")
+        return headsetAudioCheck() ? 0 : 1;
       else if (arg == "--survive-check")
         return surviveCheck(i + 1 < argc && std::string(argv[i + 1]) == "sim");
       else if (arg == "--foveation-check")
         return foveationCheck();
       else if (arg == "--upscale-check")
         return upscaleCheck();
+      else if (arg == "--panel-home-check")
+        return panelHomeCheck(server_options.home_logo, i + 1 < argc ? argv[i + 1] : "psvr2",
+                              i + 2 < argc ? argv[i + 2] : "");
+      else if (arg == "--window-check")
+        return windowCheck(server_options.home_logo, i + 1 < argc ? argv[i + 1] : "psvr2",
+                           i + 2 < argc ? argv[i + 2] : "", i + 3 < argc ? argv[i + 3] : "");
       else if (arg == "--panel-check") {
         const std::string key = value();
         return panelCheck(key, value());
@@ -649,6 +1001,7 @@ int main(int argc, char **argv) {
                                 withIntermediateDirectories:YES
                                                  attributes:nil
                                                       error:nil];
+      alvr.audio_port = server_options.port;
       driver = makeAlvrDriver(alvr);
       if (!driver && driver_name == "alvr") {
         std::fprintf(stderr, "metalvrd was built without the ALVR driver (see docs/ALVR.md)\n");
@@ -663,6 +1016,7 @@ int main(int argc, char **argv) {
       driver = makeSimDriver(sim);
     }
 
+    server_options.home = !no_home && (home || !std::strcmp(driver->name(), "alvr"));
     const bool server_driver_needs_main_run_loop = driver->needsMainRunLoop();
     Server server(std::move(driver), server_options);
     g_server = &server;

@@ -18,6 +18,10 @@ struct ServerOptions {
   bool exit_after_session = false;
   // encode on the CPU: for machines without a hardware encoder (the virtual machines tests run in)
   bool software_encoder = false;
+  // while no application draws, a streamed headset is sent the home (home.h); one on the Mac's own display draws it
+  // itself
+  bool home = false;
+  std::string home_logo; // the PNG it shows; empty: <metalvrd>/../share/metalvr/home-logo.png
 };
 
 class Server {

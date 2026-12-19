@@ -145,5 +145,5 @@ Steam Frame.
   gaze-following foveation. Hand tracking is `XR_EXT_hand_tracking`, from headsets that track hands.
 - 32-bit Windows applications.
 - Play-area bounds from the headsets MetalVR drives itself (an ALVR headset's are reported), and recentering.
-- Game audio and microphone.
+- The microphone, and sound from programs that do not run in MetalSharp Wine (docs/ALVR.md).
 - Starting the server on demand; today it must be running before the application creates its instance.

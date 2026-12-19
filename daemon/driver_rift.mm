@@ -13,8 +13,6 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <IOKit/hid/IOHIDManager.h>
 #import <IOSurface/IOSurface.h>
-#import <ImageIO/ImageIO.h>
-#include <mach-o/dyld.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 
@@ -40,7 +38,9 @@
 #include "psvr2_lens_table.h"
 #include "psvr2_protocol.h"
 #include "rift_s_protocol.h"
-#include "window_capture.h"
+#include "home.h"
+#include "home_panel.h"
+#include "home_shader.h"
 #include "metalvr_math.h"
 
 #ifdef METALVR_RIFT_TRACKING
@@ -403,357 +403,6 @@ static float3 grid_color(float3 w) {
   return color;
 }
 
-// ---- the home: deep space all around, the logo ahead, and below it the game's window while it loads ----
-
-struct Home {
-  float4 columns[3]; // head to world
-  float4 eye[2];     // each eye's position in the world, meters (the head is at the origin)
-  float4 window;     // x: 1 when a window is shown; y: its height over its width
-  float4 logo;       // x: 1 when there is a logo; y: its height over its width
-  float4 passthrough; // x: 1 when the headset's cameras are shown; y: the tangent of their half field of view;
-                      // z: 1 when the picture holds both eyes side by side
-  // each Touch controller, in the world with the head at the origin: where it is, its three axes, and its inputs.
-  // hand_in0 is the thumbstick's x and y, the trigger and the grip; hand_in1 is the buttons pressed and touched
-  // (mvr_button bits), 1 when the controller is on, and -1 for the left hand or 1 for the right
-  float4 hand_pos[2];
-  float4 hand_x[2];
-  float4 hand_y[2];
-  float4 hand_z[2];
-  float4 hand_in0[2];
-  float4 hand_in1[2];
-  uint test_scene;
-};
-
-static float hash13(float3 p) {
-  p = fract(p * 0.1031);
-  p += dot(p, p.zyx + 31.32);
-  return fract((p.x + p.y) * p.z);
-}
-
-static float3 hash33(float3 p) {
-  p = fract(p * float3(0.1031, 0.1030, 0.0973));
-  p += dot(p, p.yxz + 33.33);
-  return fract((p.xxy + p.yxx) * p.zyx);
-}
-
-static float noise3(float3 p) {
-  float3 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  float n000 = hash13(i), n100 = hash13(i + float3(1, 0, 0)), n010 = hash13(i + float3(0, 1, 0));
-  float n110 = hash13(i + float3(1, 1, 0)), n001 = hash13(i + float3(0, 0, 1)), n101 = hash13(i + float3(1, 0, 1));
-  float n011 = hash13(i + float3(0, 1, 1)), n111 = hash13(i + float3(1, 1, 1));
-  return mix(mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y), mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
-             f.z);
-}
-
-static float fbm(float3 p) {
-  float v = 0.0, a = 0.5;
-  for (int i = 0; i < 5; ++i) {
-    v += a * noise3(p);
-    p = p * 2.03 + 17.1;
-    a *= 0.5;
-  }
-  return v;
-}
-
-// one star per lit cell of a grid of directions; `size` is the star's radius in cells
-static float3 star_layer(float3 w, float scale, float threshold, float size) {
-  float3 p = w * scale;
-  float3 c = floor(p);
-  float h = hash13(c);
-  if (h < threshold)
-    return float3(0.0);
-  float3 pos = c + 0.3 + 0.4 * hash33(c);
-  float d = length(p - pos);
-  float brightness = exp(-d * d / (size * size)) * (0.35 + 0.65 * (h - threshold) / (1.0 - threshold));
-  float3 tint = mix(float3(0.70, 0.80, 1.00), float3(1.00, 0.86, 0.72), hash13(c + 7.0));
-  return tint * brightness;
-}
-
-// a spiral galaxy seen from `center`, `radius` its size in radians, `tilt` how flat it looks
-static float3 galaxy(float3 w, float3 center, float radius, float tilt, float twist, float3 tint) {
-  center = normalize(center);
-  float cosang = dot(w, center);
-  if (cosang < cos(radius * 3.0))
-    return float3(0.0);
-  float3 u = normalize(cross(center, abs(center.y) < 0.9 ? float3(0, 1, 0) : float3(1, 0, 0)));
-  float3 v = cross(center, u);
-  float2 q = float2(dot(w, u), dot(w, v)) / radius;
-  q.y /= tilt;
-  float r = length(q);
-  float theta = atan2(q.y, q.x);
-  float arms = 0.5 + 0.5 * cos(2.0 * theta - log(r + 0.05) * twist);
-  float disk = exp(-r * 2.2) * (0.35 + 0.65 * arms * smoothstep(0.05, 0.4, r));
-  float core = exp(-r * r * 40.0) * 1.6;
-  return tint * disk * 0.55 + float3(1.0, 0.92, 0.85) * core;
-}
-
-static float3 space_color(float3 w) {
-  float3 color = float3(0.004, 0.005, 0.012);
-  // a band of nebula across the sky, purple and blue like the logo
-  float3 band_normal = normalize(float3(0.35, 1.0, 0.25));
-  float band = exp(-pow(dot(w, band_normal) / 0.32, 2.0));
-  float n = fbm(w * 2.4 + 3.0);
-  float m = fbm(w * 5.1 - 11.0);
-  float cloud = smoothstep(0.35, 0.85, n) * band;
-  float3 nebula = mix(float3(0.22, 0.05, 0.42), float3(0.03, 0.20, 0.55), smoothstep(0.3, 0.7, m));
-  color += nebula * cloud * 0.55 + float3(0.10, 0.08, 0.16) * band * smoothstep(0.45, 0.9, m) * 0.25;
-  // dust lanes darken it
-  color *= 1.0 - 0.55 * smoothstep(0.55, 0.8, fbm(w * 9.0 + 5.0)) * band;
-  color += galaxy(w, float3(-0.75, 0.45, -0.55), 0.10, 0.45, 5.0, float3(0.55, 0.45, 1.0));
-  color += galaxy(w, float3(0.85, 0.25, 0.30), 0.06, 0.75, 6.0, float3(0.40, 0.70, 1.0));
-  color += galaxy(w, float3(0.20, -0.55, 0.80), 0.08, 0.30, 4.0, float3(0.85, 0.50, 0.95));
-  color += galaxy(w, float3(-0.30, 0.85, 0.45), 0.045, 0.6, 5.5, float3(0.60, 0.60, 1.0));
-  color += star_layer(w, 340.0, 0.965, 0.22) * 0.9;
-  color += star_layer(w, 150.0, 0.975, 0.18) * 1.2;
-  color += star_layer(w, 60.0, 0.985, 0.10) * 1.8 * (1.0 + band);
-  return color;
-}
-
-// Where a ray from `origin` along `dir` meets a panel facing the viewer (+z) at `center`, as UV in [0, 1] with v
-// down; false when it misses
-static bool panel_hit(float3 origin, float3 dir, float3 center, float2 size, thread float2 &uv) {
-  if (dir.z >= -1e-4)
-    return false;
-  float t = (center.z - origin.z) / dir.z;
-  if (t <= 0.0)
-    return false;
-  float3 hit = origin + dir * t;
-  uv = float2((hit.x - center.x) / size.x + 0.5, 0.5 - (hit.y - center.y) / size.y);
-  return all(uv >= 0.0) && all(uv <= 1.0);
-}
-
-// the panels in front of the space, as a colour and how much it covers
-static float4 panels(float3 origin, float3 dir, constant Home &home, texture2d<float> logo, texture2d<float> window,
-                     sampler s) {
-  float2 uv;
-  const bool has_window = home.window.x > 0.5;
-  if (has_window) {
-    const float width = 2.4;
-    const float3 center = float3(0.0, -0.15, -2.4);
-    float2 size = float2(width, width * home.window.y);
-    // a faint frame around the screen
-    float2 frame_uv;
-    if (panel_hit(origin, dir, center, size + 0.04, frame_uv)) {
-      if (panel_hit(origin, dir, center, size, uv))
-        return float4(window.sample(s, uv).rgb, 1.0);
-      return float4(0.10, 0.10, 0.16, 1.0);
-    }
-  }
-  if (home.logo.x > 0.5) {
-    const float width = has_window ? 1.5 : 2.0;
-    const float3 center = has_window ? float3(0.0, 1.2, -2.6) : float3(0.0, 0.05, -2.6);
-    if (panel_hit(origin, dir, center, float2(width, width * home.logo.y), uv)) {
-      float3 c = logo.sample(s, uv).rgb;
-      // the logo is drawn on black: black is see-through
-      float a = smoothstep(0.03, 0.22, max(c.r, max(c.g, c.b)));
-      return float4(c, a);
-    }
-  }
-  return float4(0.0);
-}
-
-// Where a ray meets a capsule from `pa` to `pb` of radius `r`, or a negative number; `n` is the surface normal there
-static float capsule_hit(float3 ro, float3 rd, float3 pa, float3 pb, float r, thread float3 &n) {
-  float3 ba = pb - pa, oa = ro - pa;
-  float baba = dot(ba, ba), bard = dot(ba, rd), baoa = dot(ba, oa), rdoa = dot(rd, oa), oaoa = dot(oa, oa);
-  float a = baba - bard * bard, b = baba * rdoa - baoa * bard, c = baba * oaoa - baoa * baoa - r * r * baba;
-  float h = b * b - a * c;
-  if (h < 0.0 || a < 1e-9)
-    return -1.0;
-  float t = (-b - sqrt(h)) / a;
-  float y = baoa + t * bard;
-  if (y <= 0.0 || y >= baba) {
-    // one of the round ends
-    float3 oc = y <= 0.0 ? oa : ro - pb;
-    b = dot(rd, oc);
-    c = dot(oc, oc) - r * r;
-    h = b * b - c;
-    if (h <= 0.0)
-      return -1.0;
-    t = -b - sqrt(h);
-  }
-  if (t <= 0.0)
-    return -1.0;
-  float3 pos = ro + rd * t;
-  float along = clamp(dot(pos - pa, ba) / baba, 0.0, 1.0);
-  n = normalize(pos - pa - ba * along);
-  return t;
-}
-
-// ---- a Touch controller, as a distance field in its own frame (meters; -z is the way it points, +y is up) ----
-// It is modelled for the right hand and mirrored for the left: a round face plate tilted toward the thumb, with the
-// thumbstick, two buttons and the small menu button on it; the handle running back and down into the palm; the
-// tracking ring around the knuckles; the trigger under the index finger and the grip button under the middle one.
-// Each moving part is where the controller's own inputs say it is.
-
-struct TouchInputs {
-  float2 stick;   // mirrored for the left hand, as the model is
-  float trigger;
-  float grip;
-  float primary;  // 1 pressed, 0 released
-  float secondary;
-  float menu;
-  float click;    // the thumbstick's click
-};
-
-static float sd_capsule(float3 p, float3 a, float3 b, float r) {
-  float3 pa = p - a, ba = b - a;
-  return length(pa - ba * clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0)) - r;
-}
-
-// a disc of radius `r` and half height `h` lying in the xy plane, with rounded edges
-static float sd_disc(float3 p, float r, float h, float round) {
-  float2 d = float2(length(p.xy) - r + round, abs(p.z) - h + round);
-  return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - round;
-}
-
-static float sd_box(float3 p, float3 half_size, float round) {
-  float3 d = abs(p) - half_size + round;
-  return length(max(d, 0.0)) + min(max(d.x, max(d.y, d.z)), 0.0) - round;
-}
-
-static float smooth_min(float a, float b, float k) {
-  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
-  return mix(b, a, h) - k * h * (1.0 - h);
-}
-
-// materials: 0 body, 1 primary button, 2 secondary button, 3 menu button, 4 thumbstick, 5 trigger, 6 grip
-static float2 nearer(float2 a, float d, float material) { return d < a.x ? float2(d, material) : a; }
-
-static float2 touch_map(float3 p, TouchInputs in) {
-  // the face plate's own axes: across it, up it (away from the palm), and out of it
-  const float3 face_center = float3(0.0, 0.016, -0.010);
-  const float3 face_up = float3(0.0, 0.574, -0.819);
-  const float3 face_out = float3(0.0, 0.819, 0.574);
-  float3 q = p - face_center;
-  float3 f = float3(q.x, dot(q, face_up), dot(q, face_out));
-
-  const float3 handle_top = float3(0.0, -0.004, 0.018), handle_end = float3(0.0, -0.078, 0.092);
-  float body = sd_disc(f, 0.0275, 0.0065, 0.004);
-  body = smooth_min(body, sd_capsule(p, handle_top, handle_end, 0.0165), 0.014);
-  // the ring: around the outside of the hand, hung from the plate
-  float3 r = f - float3(0.031, -0.004, -0.013);
-  float ring = length(float2(length(r.xy) - 0.048, r.z)) - 0.0055;
-  float2 result = float2(smooth_min(body, ring, 0.006), 0.0);
-
-  // the buttons sit proud of the plate and sink when pressed
-  result = nearer(result, sd_disc(f - float3(-0.0045, -0.0115, 0.0078 - 0.0016 * in.primary), 0.0058, 0.0020, 0.0012), 1.0);
-  result = nearer(result, sd_disc(f - float3(-0.0135, 0.0035, 0.0078 - 0.0016 * in.secondary), 0.0058, 0.0020, 0.0012), 2.0);
-  result = nearer(result, sd_disc(f - float3(0.0165, -0.0075, 0.0072 - 0.0012 * in.menu), 0.0036, 0.0016, 0.0010), 3.0);
-
-  // the thumbstick leans the way it is pushed and sinks when clicked
-  float3 stick_base = float3(0.0065, 0.0095, 0.0055 - 0.0015 * in.click);
-  float3 lean = normalize(float3(in.stick.x * 0.55, in.stick.y * 0.55, 1.0));
-  float3 stick_top = stick_base + lean * 0.0135;
-  float stick = min(sd_capsule(f, stick_base, stick_top, 0.0034),
-                    sd_disc(f - stick_top, 0.0078, 0.0026, 0.0022));
-  result = nearer(result, stick, 4.0);
-
-  // the trigger swings back into the body, the grip button into the handle
-  float3 trigger = p - float3(0.0, -0.012 - 0.002 * in.trigger, -0.034 + 0.009 * in.trigger);
-  result = nearer(result, sd_box(trigger, float3(0.0062, 0.0115, 0.0085), 0.0035), 5.0);
-  float3 grip = p - (mix(handle_top, handle_end, 0.34) + float3(-0.0025, -0.011, -0.012) * (1.0 - 0.3 * in.grip));
-  result = nearer(result, sd_box(grip, float3(0.0055, 0.0125, 0.0050), 0.0030), 6.0);
-  return result;
-}
-
-// The Touch controllers, as a colour and how much it covers: each one ray-marched in its own frame, shaded as
-// dark plastic, with the part being touched or pressed lit in the hand's colour.
-static float4 hands(float3 origin, float3 dir, constant Home &home) {
-  float nearest = 1e9;
-  float4 result = float4(0.0);
-  for (int i = 0; i < 2; ++i) {
-    if (home.hand_in1[i].z < 0.5)
-      continue;
-    const float side = home.hand_in1[i].w;
-    const float3 tint = i == 0 ? float3(0.25, 0.55, 1.00) : float3(0.72, 0.38, 1.00);
-    const float3 ax = home.hand_x[i].xyz, ay = home.hand_y[i].xyz, az = home.hand_z[i].xyz;
-    // the ray in the controller's frame, mirrored for the left hand
-    float3 rel = origin - home.hand_pos[i].xyz;
-    float3 ro = float3(dot(rel, ax) * side, dot(rel, ay), dot(rel, az));
-    float3 rd = float3(dot(dir, ax) * side, dot(dir, ay), dot(dir, az));
-
-    // the faint line the way it points
-    float3 line_n;
-    float line_t = capsule_hit(ro, rd, float3(0.0, 0.0, -0.05), float3(0.0, 0.0, -0.65), 0.0014, line_n);
-    if (line_t > 0.0 && line_t < nearest) {
-      nearest = line_t;
-      result = float4(tint, 0.45);
-    }
-
-    // everything of the controller is inside this sphere: most rays miss it and stop here
-    const float3 bound_center = float3(0.012, -0.022, 0.028);
-    const float bound_radius = 0.105;
-    float3 oc = ro - bound_center;
-    float b = dot(oc, rd), c = dot(oc, oc) - bound_radius * bound_radius;
-    float h = b * b - c;
-    if (h <= 0.0)
-      continue;
-    float root = sqrt(h);
-    float t = max(-b - root, 0.0);
-    const float t_end = -b + root;
-    if (t_end <= 0.0 || t > nearest)
-      continue;
-
-    const uint pressed = uint(home.hand_in1[i].x), touched = uint(home.hand_in1[i].y);
-    TouchInputs in;
-    in.stick = float2(home.hand_in0[i].x * side, home.hand_in0[i].y);
-    in.trigger = home.hand_in0[i].z;
-    in.grip = home.hand_in0[i].w;
-    in.primary = (pressed & 1u) ? 1.0 : 0.0;
-    in.secondary = (pressed & 2u) ? 1.0 : 0.0;
-    in.menu = (pressed & 12u) ? 1.0 : 0.0;
-    in.click = (pressed & 64u) ? 1.0 : 0.0;
-
-    float2 hit = float2(1.0, 0.0);
-    bool found = false;
-    for (int step = 0; step < 56 && t < t_end; ++step) {
-      hit = touch_map(ro + rd * t, in);
-      if (hit.x < 0.00025) {
-        found = true;
-        break;
-      }
-      t += hit.x;
-    }
-    if (!found || t >= nearest)
-      continue;
-    nearest = t;
-
-    float3 pos = ro + rd * t;
-    const float2 e = float2(0.0004, 0.0);
-    float3 n = normalize(float3(touch_map(pos + e.xyy, in).x - touch_map(pos - e.xyy, in).x,
-                                touch_map(pos + e.yxy, in).x - touch_map(pos - e.yxy, in).x,
-                                touch_map(pos + e.yyx, in).x - touch_map(pos - e.yyx, in).x));
-    // how lit up the part is: touched a little, pressed fully, and by how far for the trigger, grip and stick
-    const int material = int(hit.y + 0.5);
-    float glow = 0.0;
-    if (material == 1)
-      glow = max(in.primary, (touched & 1u) ? 0.30 : 0.0);
-    else if (material == 2)
-      glow = max(in.secondary, (touched & 2u) ? 0.30 : 0.0);
-    else if (material == 3)
-      glow = in.menu;
-    else if (material == 4)
-      glow = max(max(in.click, min(length(in.stick), 1.0)), (touched & 64u) ? 0.30 : 0.0);
-    else if (material == 5)
-      glow = max(in.trigger, (touched & 16u) ? 0.25 : 0.0);
-    else if (material == 6)
-      glow = in.grip;
-
-    // lit from above and behind the viewer, in the controller's frame turned back to the world
-    float3 world_n = ax * (n.x * side) + ay * n.y + az * n.z;
-    float light = 0.22 + 0.78 * max(dot(world_n, normalize(float3(0.25, 0.85, 0.45))), 0.0);
-    float facing = max(dot(world_n, -dir), 0.0);
-    float rim = pow(1.0 - facing, 3.0);
-    float3 base = material == 0 ? float3(0.055, 0.058, 0.066) : float3(0.11, 0.115, 0.13);
-    float3 shaded = base * light + float3(0.20) * pow(facing, 24.0) * light + tint * 0.22 * rim;
-    shaded += tint * glow * (0.55 + 0.45 * facing);
-    result = float4(shaded, 1.0);
-  }
-  return result;
-}
-
 // The headset's cameras, as straight-ahead views of a fixed field of view: what the eye looks at in the head's frame,
 // found in the camera's picture (its own eye's half of an Index's side-by-side picture)
 static float3 passthrough_color(float3 dir_head, uint eye, constant Home &home, texture2d<float> camera, sampler s) {
@@ -765,9 +414,15 @@ static float3 passthrough_color(float3 dir_head, uint eye, constant Home &home, 
   return camera.sample(s, uv).rgb;
 }
 
+// what the picture of the controllers' models covers of each eye's view: the tangents of its left, right, top and bottom
+struct HeldView {
+  float4 tangents[2];
+};
+
 fragment float4 scene(VOut in [[stage_in]], constant Distortion &d [[buffer(0)]], constant Home &home [[buffer(1)]],
                       constant Lens &lens [[buffer(2)]], texture2d<float> logo [[texture(0)]],
-                      texture2d<float> window [[texture(1)]], texture2d<float> camera [[texture(2)]],
+                      texture2d<float> camera [[texture(1)]], texture2d<float> held [[texture(2)]],
+                      texture2d<float> app [[texture(3)]], constant HeldView &view_of_held [[buffer(3)]],
                       sampler s [[sampler(0)]]) {
   float2 t[3];
   channel_tangents(d, lens, in.position.xy, t);
@@ -784,20 +439,32 @@ fragment float4 scene(VOut in [[stage_in]], constant Distortion &d [[buffer(0)]]
     }
     return float4(color, 1.0);
   }
-  // the space is far away and soft: one look-up for all three colours; the panels are near and sharp: one per colour
+  // the space is far away and soft: one look-up for all three colours; the logo is near and sharp: one per colour
   const float3 origin = home.eye[d.eye].xyz;
   const float3 background = home.passthrough.x > 0.5
       ? passthrough_color(normalize(eye_to_head * float3(t[1].x, -t[1].y, -1.0)), d.eye, home, camera, s)
       : space_color(normalize(head_to_world * float3(t[1].x, -t[1].y, -1.0)));
   for (int c = 0; c < 3; ++c) {
     float3 dir = normalize(head_to_world * float3(t[c].x, -t[c].y, -1.0));
-    float4 panel = panels(origin, dir, home, logo, window, s);
+    float4 panel = logo_panel(origin, dir, home, logo, s);
     color[c] = mix(background[c], panel[c], panel.a);
+    const float4 window = app_panel(origin, dir, home, app);
+    color[c] = mix(color[c], window[c], window.a);
   }
   // the controllers are within arm's reach, in front of everything else. They are marched once, along the green
   // channel's ray: three marches a pixel would cost more than the colour fringe at their edges is worth.
   float4 hand = hands(origin, normalize(head_to_world * float3(t[1].x, -t[1].y, -1.0)), home);
   color = mix(color, hand.rgb, hand.a);
+  if (home.passthrough.w > 1.5) {
+    // their models, drawn beforehand into a picture of what this eye sees: one look-up per colour
+    for (int c = 0; c < 3; ++c) {
+      const float4 b = view_of_held.tangents[d.eye];
+      const float2 uv = float2((t[c].x - b.x) / (b.y - b.x), (-t[c].y - b.z) / (b.w - b.z));
+      if (any(uv <= 0.002) || any(uv >= 0.998)) continue;
+      const float4 model = held.sample(s, float2((float(d.eye) + uv.x) * 0.5, uv.y));
+      color[c] = color[c] * (1.0 - model.a) + model[c];
+    }
+  }
   return float4(color, 1.0);
 }
 )";
@@ -848,23 +515,6 @@ struct LensUniforms {
   float psvr2_center[4];
 };
 static_assert(sizeof(LensUniforms) == 240, "the shader's Lens struct");
-
-struct HomeUniforms {
-  float columns[3][4]; // head to world
-  float eye[2][4];     // each eye's position in the world, meters
-  float window[4];     // 1 when a window is shown, its height over its width
-  float logo[4];       // 1 when there is a logo, its height over its width
-  float passthrough[4]; // 1 when the cameras are shown, the tangent of their half field of view, 1 for stereo
-  float hand_pos[2][4]; // each controller: where it is, seen from the head
-  float hand_x[2][4];   // its axes
-  float hand_y[2][4];
-  float hand_z[2][4];
-  float hand_in0[2][4]; // thumbstick x and y, trigger, grip
-  float hand_in1[2][4]; // buttons pressed, buttons touched, 1 when it is on, -1 left or 1 right
-  uint32_t test_scene;
-  uint32_t pad[3];
-};
-static_assert(sizeof(HomeUniforms) == 336, "the shader's Home struct");
 
 // ---- the Touch controllers and the remote, through the headset's radio ----
 //
@@ -2031,10 +1681,8 @@ public:
   bool start() override {
     if (!setUpGpu())
       return false;
-    if (!options_.test_scene) {
-      logo_ = loadLogo();
-      window_capture_ = makeWindowCapture();
-    }
+    if (!options_.test_scene)
+      logo_ = loadHomeLogo(device_, options_.home_logo);
 
     running_ = true;
     hid_thread_ = std::thread([this] { hidThread(); });
@@ -2045,9 +1693,11 @@ public:
   // Draws the lens-check grid for `model`, with the head straight ahead, through the same pipeline and uniforms the
   // headset is drawn with, into a panel-sized BGRA picture. For checking the lens models without a headset.
   bool drawTestPanel(const DirectModel &model, uint32_t width, uint32_t height, std::vector<uint8_t> &bgra,
-                     bool passthrough = false) {
+                     bool passthrough = false, const mvr_controller_state *hands = nullptr) {
     if (!device_ && !setUpGpu())
       return false;
+    if (hands && !logo_)
+      logo_ = loadHomeLogo(device_, options_.home_logo);
     // for passthrough: a stereo camera picture whose left half is red and right half blue
     id<MTLTexture> camera = nil;
     if (passthrough) {
@@ -2076,21 +1726,39 @@ public:
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-    [enc setRenderPipelineState:scene_pipeline_];
-    [enc setFragmentTexture:blank_ atIndex:0];
-    [enc setFragmentTexture:blank_ atIndex:1];
-    [enc setFragmentTexture:(camera ?: blank_) atIndex:2];
-    [enc setFragmentSamplerState:sampler_ atIndex:0];
     HomeUniforms home{};
     const float columns[3][4] = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
     std::memcpy(home.columns, columns, sizeof(columns));
-    home.test_scene = passthrough ? 0 : 1;
+    home.test_scene = passthrough || hands ? 0 : 1;
     if (passthrough) {
       home.passthrough[0] = 1;
       home.passthrough[1] = kPassthroughHalfFovTan;
       home.passthrough[2] = 1;
     }
+    HeldView view_of_held{};
+    id<MTLTexture> held = nil, app = nil;
+    if (hands) {
+      // the home, with the head at its origin
+      home.eye[0][0] = -0.0315f;
+      home.eye[1][0] = 0.0315f;
+      if (logo_) {
+        home.logo[0] = 1;
+        home.logo[1] = static_cast<float>(logo_.height) / logo_.width;
+      }
+      placeHands(home, hands);
+      const mvr_pose aims[2] = {hands[0].aim, hands[1].aim};
+      uint32_t ticks = 0;
+      app = HomePanel::shared().frame(aims, hands, nowNs(), home, ticks);
+      held = drawHeld(cmd, model, quatIdentity(), home, hands, view_of_held);
+    }
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    [enc setRenderPipelineState:scene_pipeline_];
+    [enc setFragmentTexture:(hands && logo_ ? logo_ : blank_) atIndex:0];
+    [enc setFragmentTexture:(camera ?: blank_) atIndex:1];
+    [enc setFragmentTexture:(held ?: blank_) atIndex:2];
+    [enc setFragmentTexture:(app ?: blank_) atIndex:3];
+    [enc setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
+    [enc setFragmentSamplerState:sampler_ atIndex:0];
     [enc setFragmentBytes:&home length:sizeof(home) atIndex:1];
     for (uint32_t eye = 0; eye < 2; ++eye) {
       const MTLViewport viewport = eyeViewport(model, eye, width, height);
@@ -2122,7 +1790,7 @@ private:
     queue_.label = @"metalvr-rift";
     NSError *error = nil;
     // the PlayStation VR2's lens table goes in as a constant ahead of the rest
-    NSString *source = [psvr2LensSource() stringByAppendingString:kShaderSource];
+    NSString *source = [NSString stringWithFormat:@"%@%@%@", psvr2LensSource(), kHomeShaderSource, kShaderSource];
     id<MTLLibrary> library = [device_ newLibraryWithSource:source options:nil error:&error];
     if (!library) {
       logInfo("rift: shader compile failed: %s", error.localizedDescription.UTF8String);
@@ -2139,6 +1807,7 @@ private:
       logInfo("rift: pipeline failed: %s", error.localizedDescription.UTF8String);
       return false;
     }
+    models_.setUp(device_, queue_, MTLPixelFormatBGRA8Unorm_sRGB);
     MTLSamplerDescriptor *sampler = [MTLSamplerDescriptor new];
     sampler.minFilter = MTLSamplerMinMagFilterLinear;
     sampler.magFilter = MTLSamplerMinMagFilterLinear;
@@ -2168,7 +1837,6 @@ public:
       hid_thread_.join();
     if (scene_thread_.joinable())
       scene_thread_.join();
-    window_capture_.reset();
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       frame_texture_ = nil;
@@ -2337,13 +2005,76 @@ public:
   }
 
 private:
+  // the controllers, as the home's shader takes them
+  static void placeHands(HomeUniforms &home, const mvr_controller_state hands[2]) {
+    for (int hand = 0; hand < 2; ++hand) {
+      if (!(hands[hand].flags & MVR_CONTROLLER_POSE_VALID))
+        continue;
+      // the aim pose is the controller's own frame, which the model is built in
+      const mvr_controller_state &c = hands[hand];
+      const mvr_pose &aim = c.aim;
+      const mvr_vec3 ax = quatRotate(aim.orientation, {1, 0, 0}), ay = quatRotate(aim.orientation, {0, 1, 0});
+      const mvr_vec3 az = quatRotate(aim.orientation, {0, 0, 1});
+      const float values[6][4] = {{aim.position.x, aim.position.y, aim.position.z, 0},
+                                  {ax.x, ax.y, ax.z, 0},
+                                  {ay.x, ay.y, ay.z, 0},
+                                  {az.x, az.y, az.z, 0},
+                                  {c.thumbstick_x, c.thumbstick_y, c.trigger, c.squeeze},
+                                  {static_cast<float>(c.buttons), static_cast<float>(c.touches), 1,
+                                   hand == 0 ? -1.0f : 1.0f}};
+      std::memcpy(home.hand_pos[hand], values[0], sizeof(values[0]));
+      std::memcpy(home.hand_x[hand], values[1], sizeof(values[1]));
+      std::memcpy(home.hand_y[hand], values[2], sizeof(values[2]));
+      std::memcpy(home.hand_z[hand], values[3], sizeof(values[3]));
+      std::memcpy(home.hand_in0[hand], values[4], sizeof(values[4]));
+      std::memcpy(home.hand_in1[hand], values[5], sizeof(values[5]));
+    }
+  }
+
+  struct HeldView {
+    float tangents[2][4];
+  };
+
+  // Draws the controllers that have models for both eyes of a head turned by `q`, whose eyes
+  // `home` has the places of; the shader lays the picture in through the lens correction. Null with none to show.
+  id<MTLTexture> drawHeld(id<MTLCommandBuffer> cmd, const DirectModel &m, const mvr_quat &q, HomeUniforms &home,
+                          const mvr_controller_state hands[2], HeldView &view) {
+    const HomeControllers kind = homeControllers(m.headset, m.controllers);
+    if (home.test_scene || !models_.have(kind))
+      return nil;
+    bool shown[2] = {};
+    ControllerUniforms held[2]{};
+    for (int hand = 0; hand < 2; ++hand) {
+      shown[hand] = (hands[hand].flags & MVR_CONTROLLER_POSE_VALID) != 0;
+      if (shown[hand])
+        poseController(kind, hand, hands[hand].grip, hands[hand], held[hand]);
+    }
+    if (!shown[0] && !shown[1])
+      return nil;
+    ControllerEye eyes[2]{};
+    for (int eye = 0; eye < 2; ++eye) {
+      eyes[eye].pose = {quatMul(q, m.eye_rotation[eye]), {home.eye[eye][0], home.eye[eye][1], home.eye[eye][2]}};
+      // a little more than the eye's field of view: the lens shows some way past it in the corners
+      const mvr_fov &f = m.fov[eye];
+      const float t[4] = {std::tan(f.left) - 0.05f, std::tan(f.right) + 0.05f, std::tan(f.up) + 0.05f,
+                          std::tan(f.down) - 0.05f};
+      std::memcpy(eyes[eye].tangents, t, sizeof(t));
+      std::memcpy(view.tangents[eye], t, sizeof(t));
+    }
+    id<MTLTexture> picture =
+        models_.drawAlone(cmd, kind, eyes, shown, held, m.eye_width, m.eye_height);
+    if (picture)
+      home.passthrough[3] = 2;
+    return picture;
+  }
+
   // Draws one frame on the headset: the composed frame through the lens correction, or with no frame the test scene
   // seen with the head's rotation. `keep` is held until the GPU is done with it.
   // `home_head` and `home_space` place the head and the controllers in the home, whose floor is the head's height
   // below its origin.
   void present(CAMetalLayer *layer, id<MTLTexture> texture, const mvr_quat *rotation, CVPixelBufferRef keep,
-               id<MTLTexture> window = nil, mvr_vec3 home_head = {}, const TrackingSpace &home_space = {},
-               id<MTLTexture> camera = nil, bool camera_stereo = false) {
+               mvr_vec3 home_head = {}, const TrackingSpace &home_space = {}, id<MTLTexture> camera = nil,
+               bool camera_stereo = false) {
     std::lock_guard<std::mutex> draw(draw_mutex_);
     id<CAMetalDrawable> drawable = [layer nextDrawable];
     if (!drawable)
@@ -2355,22 +2086,12 @@ private:
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
     pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
-    if (texture) {
-      [enc setRenderPipelineState:pipeline_];
-      [enc setFragmentTexture:texture atIndex:0];
-      [enc setFragmentSamplerState:sampler_ atIndex:0];
-    } else {
-      [enc setRenderPipelineState:scene_pipeline_];
-      [enc setFragmentTexture:(logo_ ?: blank_) atIndex:0];
-      [enc setFragmentTexture:(window ?: blank_) atIndex:1];
-      [enc setFragmentTexture:(camera ?: blank_) atIndex:2];
-      [enc setFragmentSamplerState:sampler_ atIndex:0];
-    }
     // the rotation's columns: for the frame, the head now to the head it was rendered for; for the home, head to world
     const mvr_quat q = rotation ? *rotation : quatIdentity();
     const mvr_vec3 x = quatRotate(q, {1, 0, 0}), y = quatRotate(q, {0, 1, 0}), z = quatRotate(q, {0, 0, 1});
     HomeUniforms home{};
+    HeldView view_of_held{};
+    id<MTLTexture> held = nil, app = nil;
     const float columns[3][4] = {{x.x, x.y, x.z, 0}, {y.x, y.y, y.z, 0}, {z.x, z.y, z.z, 0}};
     std::memcpy(home.columns, columns, sizeof(columns));
     if (!texture) {
@@ -2380,10 +2101,6 @@ private:
         home.eye[eye][0] = home_head.x + e.x;
         home.eye[eye][1] = home_head.y + e.y;
         home.eye[eye][2] = home_head.z + e.z;
-      }
-      if (window && window.width) {
-        home.window[0] = 1;
-        home.window[1] = static_cast<float>(window.height) / window.width;
       }
       if (logo_) {
         home.logo[0] = 1;
@@ -2402,29 +2119,28 @@ private:
         direct_controllers_.fill(hands, body, home_space, nowNs(), backend);
       else
         touch_.fill(hands, body, home_space, nowNs());
-      for (int hand = 0; hand < 2; ++hand) {
-        if (!(hands[hand].flags & MVR_CONTROLLER_POSE_VALID))
-          continue;
-        // the aim pose is the controller's own frame, which the model is built in
-        const mvr_controller_state &c = hands[hand];
-        const mvr_pose &aim = c.aim;
-        const mvr_vec3 ax = quatRotate(aim.orientation, {1, 0, 0}), ay = quatRotate(aim.orientation, {0, 1, 0});
-        const mvr_vec3 az = quatRotate(aim.orientation, {0, 0, 1});
-        const float values[6][4] = {{aim.position.x, aim.position.y, aim.position.z, 0},
-                                    {ax.x, ax.y, ax.z, 0},
-                                    {ay.x, ay.y, ay.z, 0},
-                                    {az.x, az.y, az.z, 0},
-                                    {c.thumbstick_x, c.thumbstick_y, c.trigger, c.squeeze},
-                                    {static_cast<float>(c.buttons), static_cast<float>(c.touches), 1,
-                                     hand == 0 ? -1.0f : 1.0f}};
-        std::memcpy(home.hand_pos[hand], values[0], sizeof(values[0]));
-        std::memcpy(home.hand_x[hand], values[1], sizeof(values[1]));
-        std::memcpy(home.hand_y[hand], values[2], sizeof(values[2]));
-        std::memcpy(home.hand_z[hand], values[3], sizeof(values[3]));
-        std::memcpy(home.hand_in0[hand], values[4], sizeof(values[4]));
-        std::memcpy(home.hand_in1[hand], values[5], sizeof(values[5]));
-      }
+      placeHands(home, hands);
+      const mvr_pose aims[2] = {hands[0].aim, hands[1].aim};
+      uint32_t ticks = 0;
+      app = HomePanel::shared().frame(aims, hands, nowNs(), home, ticks);
+      for (uint32_t hand = 0; hand < 2; ++hand)
+        if (ticks & (1u << hand))
+          haptic(hand, 0.012f, 0, 0.35f);
+      held = drawHeld(cmd, model(), q, home, hands, view_of_held);
     }
+    id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
+    if (texture) {
+      [enc setRenderPipelineState:pipeline_];
+      [enc setFragmentTexture:texture atIndex:0];
+    } else {
+      [enc setRenderPipelineState:scene_pipeline_];
+      [enc setFragmentTexture:(logo_ ?: blank_) atIndex:0];
+      [enc setFragmentTexture:(camera ?: blank_) atIndex:1];
+      [enc setFragmentTexture:(held ?: blank_) atIndex:2];
+      [enc setFragmentTexture:(app ?: blank_) atIndex:3];
+      [enc setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
+    }
+    [enc setFragmentSamplerState:sampler_ atIndex:0];
     [enc setFragmentBytes:&home length:sizeof(home) atIndex:1];
     const DirectModel m = model();
     for (uint32_t eye = 0; eye < 2; ++eye) {
@@ -2473,8 +2189,10 @@ private:
       id<MTLRenderCommandEncoder> ce = [copy_cmd renderCommandEncoderWithDescriptor:copy_pass];
       [ce setRenderPipelineState:scene_pipeline_];
       [ce setFragmentTexture:(logo_ ?: blank_) atIndex:0];
-      [ce setFragmentTexture:(window ?: blank_) atIndex:1];
-      [ce setFragmentTexture:(camera ?: blank_) atIndex:2];
+      [ce setFragmentTexture:(camera ?: blank_) atIndex:1];
+      [ce setFragmentTexture:(held ?: blank_) atIndex:2];
+      [ce setFragmentTexture:(app ?: blank_) atIndex:3];
+      [ce setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
       [ce setFragmentSamplerState:sampler_ atIndex:0];
       [ce setFragmentBytes:&home length:sizeof(home) atIndex:1];
       for (uint32_t eye = 0; eye < 2; ++eye) {
@@ -2600,18 +2318,13 @@ private:
           const mvr_quat now_to_rendered = turn ? quatNormalize(quatMul(quatConj(rendered), q)) : quatIdentity();
           present(layer, texture, &now_to_rendered, buffer);
         } else {
-          // the home, with the window of the game that is starting
-          CVPixelBufferRef captured = window_capture_ ? window_capture_->latest() : nullptr;
-          id<MTLTexture> window = captured ? textureFor(captured) : nil;
-          // the room through the headset's cameras, with --passthrough
+          // the home; the room through the headset's cameras, with --passthrough
           CameraPassthrough *cameras = passthrough_.load();
           CVPixelBufferRef room = cameras ? cameras->latest() : nullptr;
           id<MTLTexture> camera = room ? textureFor(room) : nil;
-          present(layer, nil, &q, captured, window, home_head, home_space, camera, cameras && cameras->stereo());
+          present(layer, nil, &q, nullptr, home_head, home_space, camera, cameras && cameras->stereo());
           if (room)
             CVPixelBufferRelease(room);
-          if (captured)
-            CVPixelBufferRelease(captured);
         }
         if (buffer)
           CVPixelBufferRelease(buffer);
@@ -2643,7 +2356,7 @@ private:
     return pace_;
   }
 
-  // a captured window's picture as a texture, without a copy
+  // a camera's picture as a texture, without a copy
   id<MTLTexture> textureFor(CVPixelBufferRef buffer) {
     IOSurfaceRef surface = CVPixelBufferGetIOSurface(buffer);
     if (!surface)
@@ -2655,49 +2368,6 @@ private:
     td.usage = MTLTextureUsageShaderRead;
     td.storageMode = MTLStorageModeShared;
     return [device_ newTextureWithDescriptor:td iosurface:surface plane:0];
-  }
-
-  // the home's logo: --home-logo, or home-logo.png in share/metalvr beside the directory metalvrd is in
-  id<MTLTexture> loadLogo() {
-    std::string path = options_.home_logo;
-    if (path.empty()) {
-      char exe[4096];
-      uint32_t size = sizeof(exe);
-      if (_NSGetExecutablePath(exe, &size) == 0) {
-        NSString *dir = [[[NSString stringWithUTF8String:exe] stringByResolvingSymlinksInPath]
-            stringByDeletingLastPathComponent];
-        path = [[dir stringByAppendingPathComponent:@"../share/metalvr/home-logo.png"] stringByStandardizingPath]
-                   .UTF8String;
-      }
-    }
-    if (path.empty() || ![[NSFileManager defaultManager] fileExistsAtPath:@(path.c_str())])
-      return nil;
-    CGImageSourceRef source =
-        CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:@(path.c_str())], nullptr);
-    CGImageRef image = source ? CGImageSourceCreateImageAtIndex(source, 0, nullptr) : nullptr;
-    if (source)
-      CFRelease(source);
-    if (!image) {
-      logInfo("rift: cannot read the home logo %s", path.c_str());
-      return nil;
-    }
-    const size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
-    std::vector<uint8_t> pixels(w * h * 4);
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef context = CGBitmapContextCreate(pixels.data(), w, h, 8, w * 4, space,
-                                                 kCGImageAlphaPremultipliedLast);
-    CGContextDrawImage(context, CGRectMake(0, 0, w, h), image);
-    CGContextRelease(context);
-    CGColorSpaceRelease(space);
-    CGImageRelease(image);
-    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB
-                                                                                  width:w
-                                                                                 height:h
-                                                                              mipmapped:NO];
-    id<MTLTexture> texture = [device_ newTextureWithDescriptor:td];
-    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels.data() bytesPerRow:w * 4];
-    logInfo("rift: home logo %s (%zux%zu)", path.c_str(), w, h);
-    return texture;
   }
 
   float ipd() const {
@@ -3620,8 +3290,8 @@ private:
   std::atomic<int64_t> last_app_frame_ns_{0};
   id<MTLSamplerState> sampler_ = nil;
   id<MTLTexture> logo_ = nil;  // the home's logo, if there is one
+  ControllerModels models_;    // the controllers the home has models of
   id<MTLTexture> blank_ = nil; // bound where there is nothing to show
-  std::unique_ptr<WindowCapture> window_capture_;
   // the application's newest composed frame, shown at every refresh until the next comes; after a second without
   // one (a session that ended, or an application that stopped drawing) the headset goes back to the test scene
   static constexpr int64_t kShowAppFrameNs = 1'000'000'000;
@@ -3691,11 +3361,12 @@ private:
 std::unique_ptr<Driver> makeRiftDriver(const RiftOptions &options) { return std::make_unique<RiftDriver>(options); }
 
 bool drawTestPanel(const DirectModel &model, uint32_t width, uint32_t height, std::vector<uint8_t> &bgra,
-                   bool passthrough) {
+                   bool passthrough, const mvr_controller_state *hands, const std::string &logo) {
   RiftOptions options;
   options.test_scene = true;
+  options.home_logo = logo;
   RiftDriver driver(options);
-  return driver.drawTestPanel(model, width, height, bgra, passthrough);
+  return driver.drawTestPanel(model, width, height, bgra, passthrough, hands);
 }
 
 DirectModel riftCv1Model() { return cv1Model(); }

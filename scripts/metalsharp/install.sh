@@ -38,6 +38,10 @@ SVR=${SVR:-${D:h:h}/build/win64/steamvr/metalvr}
 [[ -f $SVR/bin/win64/driver_metalvr.dll ]] && { mkdir -p $T/lib/metalvr/steamvr; cp -Rp $SVR $T/lib/metalvr/steamvr/; }
 # the logo the headset's home shows
 [[ -f $D/home-logo.png ]] && { mkdir -p $T/share/metalvr; cp -p $D/home-logo.png $T/share/metalvr/home-logo.png; }
+# each headset's controllers, as that home shows them
+for C in $SRC/share/metalvr/controllers ${D:h:h}/share/controllers; do
+  [[ -f $C/quest3-left.mvrc ]] && { mkdir -p $T/share/metalvr; cp -Rp $C $T/share/metalvr/; break; }
+done
 codesign --verify $T/bin/metalvrd
 # a copy of the prefix's registry as it was, once, before the one value is added
 [[ -f $CONF/system.reg.orig ]] || cp -p $MS/prefix-steam/system.reg $CONF/system.reg.orig

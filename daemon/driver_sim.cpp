@@ -122,6 +122,8 @@ public:
       const mvr_pose body{quatYawOnly(out.head.orientation), out.head.position};
       c.grip = poseMul(body, in_head);
       c.aim = c.grip;
+      if (hand == 1 && !options_.hand_path.empty() && scriptedHand(c))
+        continue;
       c.flags |= MVR_CONTROLLER_BATTERY_VALID;
       c.battery = hand == 0 ? 0.8f : 0.6f;
       if (options_.animate) {
@@ -160,6 +162,22 @@ public:
         }
       }
     }
+  }
+
+  // the right controller as the file says
+  bool scriptedHand(mvr_controller_state &c) const {
+    FILE *file = std::fopen(options_.hand_path.c_str(), "r");
+    if (!file)
+      return false;
+    float x, y, z, yaw, pitch;
+    const int read = std::fscanf(file, "%f %f %f %f %f %f %f %f %u", &x, &y, &z, &yaw, &pitch, &c.trigger,
+                                 &c.thumbstick_x, &c.thumbstick_y, &c.buttons);
+    std::fclose(file);
+    if (read < 5)
+      return false;
+    c.grip = {quatMul(quatAxisAngle({0, 1, 0}, yaw * kPi / 180), quatAxisAngle({1, 0, 0}, pitch * kPi / 180)), {x, y, z}};
+    c.aim = c.grip;
+    return true;
   }
 
   // the hands where the controllers are, open

@@ -38,7 +38,10 @@ add_executable(metalvrd
   camera_tracking.cpp
   rift_s_tracking.cpp
   rift_s_cameras.mm
-  window_capture.mm
+  home.mm
+  home_panel.mm
+  controller_model.mm
+  headset_audio.cpp
 )
 
 # The Rift S's camera tracking loads Basalt (scripts/build-basalt.sh) when it starts, as Monado does: looked for in
@@ -188,7 +191,7 @@ target_link_libraries(metalvrd PRIVATE
   "-framework IOKit"
   "-framework IOUSBHost"
   "-framework QuartzCore"
-  "-framework ScreenCaptureKit"
   "-framework AVFoundation"
+  "-framework AudioToolbox"
   z
 )

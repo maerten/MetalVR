@@ -10,6 +10,7 @@
 #   lib/metalvr/steamvr/metalvr/               the SteamVR driver
 #   lib/metalvr/LICENSE*, OpenComposite/       the licenses of what is redistributed
 #   share/metalvr/home-logo.png                the logo the Rift's home shows
+#   share/metalvr/controllers                  the Quest 3's and 3S's controllers, for the streamed home
 #   docs/                                      the headset guides (docs/headsets), the driver, ALVR and SteamVR
 #
 #   package-release.sh VERSION                 e.g. 0.1.0; builds in build/release-native and build/release-win64
@@ -63,6 +64,7 @@ cp -L $B/libtbb.12.dylib $OUT/lib/libtbb.12.dylib
 cp $W/runtime/metalvr_openxr.dll $W/runtime/metalvr_openxr.json build/opencomposite/openvr_api.dll $OUT/lib/metalvr/x86_64-windows/
 cp -R $W/steamvr/metalvr $OUT/lib/metalvr/steamvr/
 cp scripts/metalsharp/home-logo.png $OUT/share/metalvr/
+cp -R share/controllers $OUT/share/metalvr/
 cp -R docs/headsets $OUT/docs/
 cp docs/RIFT.md docs/STEAMVR.md docs/HEADSETS.md docs/ALVR.md $OUT/docs/
 # what is redistributed, with its license: MetalVR (MIT), ALVR's server_core (MIT), OpenHMD's Rift tracker

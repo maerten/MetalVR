@@ -42,6 +42,9 @@ registered() {  # the prefix's ActiveRuntime, read from its registry file
   awk '/^\[Software\\\\Khronos\\\\OpenXR\\\\1\]/{f=1; next} /^\[/{f=0} f && /^"ActiveRuntime"=/{sub(/^"ActiveRuntime"=/, ""); print; exit}' $1/system.reg 2>/dev/null
 }
 
+# the Steam client itself, not a command that only names it (reg add ...\steam.exe\...)
+steam_pid() { pgrep -f '[Ss]team\.exe"?( |$)' | head -1; }
+
 case ${1:-status} in
 start)
   shift
@@ -173,23 +176,78 @@ PY
   # their own copy, which this does not touch); it takes effect the next time Steam starts.
   WINE=$(wine_bin)
   SK='HKCU\Software\Wine\AppDefaults\steam.exe\DllOverrides'
+  EK='HKCU\Environment'
+  # Steam reads both settings below only as it starts: when one is new and Steam is running, it has to be restarted
+  fresh=0
+  WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg query $SK /v openvr_api >/dev/null 2>&1 &&
+    WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg query $EK /v MULLION_METALVR >/dev/null 2>&1 || fresh=1
   if (( off )); then
     WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg delete $SK /v openvr_api /f >/dev/null 2>&1 || true
   elif WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg add $SK /v openvr_api /t REG_SZ /d "" /f >/dev/null 2>&1; then
-    print -r -- "the Steam client stays out of VR in $P (restart Steam if it is running)"
+    print -r -- "the Steam client stays out of VR in $P"
   else
     echo >&2 "!! could not keep the Steam client out of VR in $P: Steam will hang once SteamVR starts"
   fi
   # SteamVR's compositor, this driver and the games share Direct3D 11 buffers between processes, which Mullion does
   # only with MULLION_METALVR set (docs/STEAMVR.md). The prefix's user environment gives it to every Windows process
   # Wine starts in the prefix, Steam's and SteamVR's included, however Steam was started
-  EK='HKCU\Environment'
   if (( off )); then
     WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg delete $EK /v MULLION_METALVR /f >/dev/null 2>&1 || true
   elif WINEPREFIX=$P WINEDEBUG=${WINEDEBUG:--all} $WINE reg add $EK /v MULLION_METALVR /t REG_SZ /d 1 /f >/dev/null 2>&1; then
     print -r -- "Mullion shares Direct3D resources for VR in $P (MULLION_METALVR=1)"
   else
     echo >&2 "!! could not set MULLION_METALVR in $P: SteamVR and its games will be black in the headset"
+  fi
+  # A Steam started before that has no MULLION_METALVR to give SteamVR, whose compositor then fails ("SteamVR Fail",
+  # error 461). MetalSharp Wine sets what .metalsharp/launch.env beside a program says as it starts, so SteamVR gets
+  # it from there whatever started it: in its own folder, and in bin/win64, where all but its starter are
+  /usr/bin/python3 - $VP $P $off <<'PY'
+import json, os, sys
+vrpath, prefix, off = sys.argv[1], sys.argv[2], sys.argv[3] == "1"
+wanted = {"GRAPHICS_BACKEND": "dxmt", "MULLION_METALVR": "1"}
+with open(vrpath, encoding="utf-8-sig") as f:
+    runtimes = json.load(f).get("runtime") or []
+found = False
+for runtime in runtimes:
+    if runtime[1:3] != ":\\":
+        continue
+    root = os.path.join(prefix, "dosdevices", runtime[:2].lower(), *runtime[3:].split("\\"))
+    for folder in (root, os.path.join(root, "bin", "win64")):
+        if not os.path.isdir(folder):
+            continue
+        found = True
+        path = os.path.join(folder, ".metalsharp", "launch.env")
+        try:
+            with open(path, encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except FileNotFoundError:
+            lines = []
+        if off:
+            kept = [l for l in lines if not l.startswith("MULLION_METALVR=")]
+        else:
+            named = {l.lstrip("-").split("=", 1)[0] for l in lines if l.startswith("-") or "=" in l}
+            # MetalSharp's own choice of backend stays; the sharing must be on whatever the file said
+            kept = [l for l in lines if l.lstrip("-").split("=", 1)[0] != "MULLION_METALVR"]
+            if "GRAPHICS_BACKEND" not in named:
+                kept.append("GRAPHICS_BACKEND=" + wanted["GRAPHICS_BACKEND"])
+            kept.append("MULLION_METALVR=1")
+        if sorted(kept) != sorted(lines):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                f.write("\n".join(kept) + "\n")
+            os.replace(path + ".tmp", path)
+if not found and not off:
+    print("!! SteamVR's folder was not found from " + vrpath + ": start SteamVR once, then do this again", file=sys.stderr)
+PY
+  # the Steam that has to be restarted, for MetalSharp to say so; forgotten once it is gone
+  SP=$(steam_pid) || true
+  if (( ! off && fresh )) && [[ -n $SP ]]; then print -r -- $SP > $CONF/steam-restart; fi
+  if [[ -f $CONF/steam-restart ]]; then
+    if [[ -n $SP && $(<$CONF/steam-restart) == $SP ]]; then
+      print -r -- "!! Steam was started before this: quit it and start it again before using SteamVR"
+    else
+      rm -f $CONF/steam-restart
+    fi
   fi
   # SteamVR blocks a driver that was loaded when it last crashed ("blocked_by_safe_mode") until it is let back in
   SV="$P/drive_c/Program Files (x86)/Steam/config/steamvr.vrsettings"
@@ -215,9 +273,11 @@ for key in ("showDesktop", "enableWindowView", "useNewDesktop"):
         dashboard[key] = False
         changed = True
 # SteamVR covers the whole view with a fade color when it judges the application's frames or the tracking not good
-# enough. With MetalVR it never lifts that fade, and the headset shows one flat color: keep both fades off
+# enough. With MetalVR it never lifts that fade, and the headset shows one flat color: keep both fades off. It also
+# takes the Windows session for locked when Wine does not answer whether it is (wtsapi32's WTSSessionInfoEx), and a
+# game then gets the headset's pose marked invalid: let it show games in a locked session too
 steamvr = settings.setdefault("steamvr", {})
-for key, value in (("doNotFadeToGrid", True), ("forceFadeOnBadTracking", False)):
+for key, value in (("doNotFadeToGrid", True), ("forceFadeOnBadTracking", False), ("allowDisplayLockedMode", True)):
     if steamvr.get(key) != value:
         steamvr[key] = value
         changed = True
@@ -262,7 +322,6 @@ launch)
   elif [[ $T == <-> ]]; then URL=steam://launch/$T/VR   # the game's VR entry, as SteamVR's own library starts it
   else echo >&2 "!! $T is neither steamvr nor a Steam app id"; exit 1; fi
   pgrep -x metalvrd >/dev/null || { echo >&2 "!! the server is not running: start it first (metalvr rift)"; exit 1; }
-  steam_pid() { pgrep -f '[Ss]team\.exe' | head -1; }
   if [[ -z $(steam_pid) ]]; then
     SOCK=$MS/run/backend.sock
     [[ -S $SOCK ]] || { echo >&2 "!! Steam is not running and MetalSharp is not open: open MetalSharp and start Steam"; exit 1; }
@@ -279,6 +338,8 @@ launch)
       $MS/prefix-steam/user.reg 2>/dev/null ||
     ps eww -o command= -p $(steam_pid) 2>/dev/null | grep -q 'MULLION_METALVR=1' ||
     echo >&2 "warning: MULLION_METALVR is not set, so SteamVR and its games will be black in the headset: run 'metalvr steamvr' (docs/STEAMVR.md)"
+  [[ -f $CONF/steam-restart && $(<$CONF/steam-restart) == $(steam_pid) ]] &&
+    echo >&2 "warning: Steam was started before SteamVR was set up for MetalVR: quit it and start it again"
   WINE=$(wine_bin)
   WINEPREFIX=$MS/prefix-steam WINEDEBUG=${WINEDEBUG:--all} nohup $WINE 'C:\Program Files (x86)\Steam\steam.exe' -- $URL \
     >/dev/null 2>&1 &!

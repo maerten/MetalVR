@@ -27,6 +27,13 @@ runs on the Mac.
 
    A headset that is not trusted is refused and named in the server's output.
 
+   Once the Quest connects it shows MetalVR's home: your controllers in space, and MetalSharp's window, where you can
+   start games with them ([MetalSharp in the home](../ALVR.md#metalsharp-in-the-home)). It goes away when a game
+   or SteamVR draws. It shows the controllers your Quest came with (Quest 1, 2, 3, 3S or Pro), whose buttons,
+   triggers and sticks move and light up; their models are in `share/metalvr/controllers` beside `metalvrd`'s
+   directory, and a server without them shows a plain shape.
+4. If Steam was running while you set SteamVR up, quit it and start it again before starting SteamVR.
+
 **On USB instead of Wi-Fi:** turn on the Quest's developer mode and USB debugging, install Android's platform-tools
 (`brew install android-platform-tools`), and trust the wired name: `metalvr start --trust client.wired` (or
 `--adb PATH` for another `adb`).
@@ -47,6 +54,7 @@ more than its video decoder takes (ALVR's default is too much for a Quest 1). `-
 | The model from what the client reports, never mistaking a 3S for a 3 | `alvr-models` |
 | The driver starting, trusting only the named headsets, and stopping; wired mode refusing to start without an `adb` | `alvr-driver`, `alvr-models` |
 | The stream (hardware HEVC, the handshake, poses, inputs, haptics), against ALVR's own client code on the same Mac | by hand, not in the suite: [ALVR.md](../ALVR.md#what-has-been-verified-and-what-has-not) |
+| MetalVR's home, which the Quest shows between applications | `home-quest-3s`, `home-quest-2`, `home-quest-pro` |
 | Hand tracking: the joints the client sends, as `XR_EXT_hand_tracking` and SteamVR's hand skeletons | `native` (the simulated headset's hands) |
 | ALVR's foveated encoding (`--foveated-encoding`): each eye squeezed toward its edges as ALVR's client expects | `foveation`, `native-foveated` |
 | Each Quest's controllers as OpenXR profiles and SteamVR models | `headset-protocols`, the simulated headset |
@@ -64,7 +72,7 @@ levels, and the play area's bounds as OpenXR's stage bounds.
 
 ## Not supported
 
-- Audio in either direction; eye and face tracking; changing the refresh rate (the stream stays at the negotiated
+- The headset's microphone; eye and face tracking; changing the refresh rate (the stream stays at the negotiated
   one); AV1; trusting a headset while the server runs (start it again with `--trust`).
 - Touch Plus's force, curl and slide, which ALVR does not send.
 

@@ -1,0 +1,15 @@
+// cut REF.obj h Z0 Z1 STEP [XMAX]: the handle's sections as ellipses; cut REF.obj r cx cy cz ax ay az R0 STEPDEG: half-planes
+// around an axis, the box of what lies beyond R0 from it
+#include "mesh.h"
+int main(int c, char **v) { Mesh m = loadObj(v[1]); auto F = [&](int i) { return atof(v[i]); };
+  if (v[2][0] == 'h') { double xm = c > 6 ? F(6) : 1e9; for (double z = F(3); z <= F(4); z += F(5)) { std::vector<std::pair<double, double>> q;
+      for (auto &t : m.t) for (int k = 0; k < 3; ++k) { V3 p = m.p[t.v[k]] * 1e3, r = m.p[t.v[(k + 1) % 3]] * 1e3; if ((p.z < z) == (r.z < z)) continue; double f = (z - p.z) / (r.z - p.z); double x = p.x + (r.x - p.x) * f; if (x < xm) q.push_back({x, p.y + (r.y - p.y) * f}); }
+      double C[2], S[4]; for (int i = 0; i < 4; ++i) { double a = i * M_PI / 4, lo = 1e9, hi = -1e9; for (auto &e : q) { double s = e.first * cos(a) + e.second * sin(a); lo = std::min(lo, s); hi = std::max(hi, s); } S[i] = (hi - lo) / 2; if (i == 0) C[0] = (hi + lo) / 2; if (i == 2) C[1] = (hi + lo) / 2; }
+      double sxx = S[0] * S[0], syy = S[2] * S[2], sxy = (S[1] * S[1] - S[3] * S[3]) / 2, tilt = .5 * atan2(2 * sxy, syy - sxx), d = sqrt((sxx - syy) * (sxx - syy) / 4 + sxy * sxy), mid = (sxx + syy) / 2;
+      printf("{%.1f, %.1f,%.1f, %.1f,%.1f, %.0f},\n", z, C[0], C[1], sqrt(mid - d), sqrt(mid + d), tilt * 180 / M_PI); } return 0; }
+  V3 C{F(3), F(4), F(5)}, A = norm({F(6), F(7), F(8)}); double R0 = F(9), st = F(10); V3 X = norm(cross(V3{0, 1, 0}, A)); if (len(cross(V3{0, 1, 0}, A)) < .1) X = {1, 0, 0}; V3 Y = cross(A, X);
+  printf("X %.3f %.3f %.3f  Y %.3f %.3f %.3f\n", X.x, X.y, X.z, Y.x, Y.y, Y.z);
+  for (double d = 0; d < 360; d += st) { double a = d * M_PI / 180; V3 R = X * cos(a) + Y * sin(a), T = cross(A, R); double r0 = 1e9, r1 = -1e9, h0 = 1e9, h1 = -1e9, rh0 = 0, rh1 = 0; int n = 0;
+    for (auto &t : m.t) for (int k = 0; k < 3; ++k) { V3 p = m.p[t.v[k]] * 1e3 - C, q = m.p[t.v[(k + 1) % 3]] * 1e3 - C; double a0 = dot(p, T), a1 = dot(q, T); if ((a0 < 0) == (a1 < 0)) continue; V3 s = p + (q - p) * (a0 / (a0 - a1)); double r = dot(s, R), h = dot(s, A); if (r < R0) continue; ++n; r0 = std::min(r0, r); r1 = std::max(r1, r); if (h < h0) h0 = h, rh0 = r; if (h > h1) h1 = h, rh1 = r; }
+    if (c > 11 && n) { printf("%4.0f:", d); for (int i = 0; i <= 6; ++i) { double h = h0 + (h1 - h0) * (i == 0 ? .02 : i == 6 ? .98 : i / 6.), a0 = 1e9, a1 = -1e9; std::vector<V3> pts; for (auto &t : m.t) { double rr[2], hh[2]; int g = 0; for (int k = 0; k < 3; ++k) { V3 p = m.p[t.v[k]] * 1e3 - C, q = m.p[t.v[(k + 1) % 3]] * 1e3 - C; double b0 = dot(p, T), b1 = dot(q, T); if ((b0 < 0) == (b1 < 0)) continue; V3 s = p + (q - p) * (b0 / (b0 - b1)); if (g < 2) rr[g] = dot(s, R), hh[g] = dot(s, A), ++g; } if (g < 2 || rr[0] < R0 || (hh[0] < h) == (hh[1] < h)) continue; double r = rr[0] + (rr[1] - rr[0]) * (h - hh[0]) / (hh[1] - hh[0]); a0 = std::min(a0, r); a1 = std::max(a1, r); } printf("  %.0f: %.1f-%.1f", h, a0, a1); } puts(""); continue; }
+    if (n) printf("%4.0f  r %6.1f %6.1f  h %6.1f (r %.1f) %6.1f (r %.1f)\n", d, r0, r1, h0, rh0, h1, rh1); } }
