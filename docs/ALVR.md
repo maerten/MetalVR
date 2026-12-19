@@ -304,12 +304,22 @@ games are started and set up without taking the headset off:
 | B / Y | goes back: closes the keyboard, or what is open |
 
 The hand that clicked last moves the pointer; the other takes over by clicking. A keyboard appears while a text field
-is in use. File dialogs and web pages open on the Mac's screen, and MetalSharp says so.
+is in use. Files are chosen in MetalSharp's own window; web pages open on the Mac's screen, and MetalSharp says so.
+
+Up to three screens hang side by side: MetalSharp, the newest window of a Windows program, such as Steam's, and a game
+that is not for VR, larger, like in a theater. Each has a glowing bar under it. Hold the trigger on the bar and move the
+screen to another place, and the others make room. A game that is for VR takes the whole headset, as before.
+
+With MetalSharp Wine, a controller is the mouse on those two screens, and B or Y is the right button, or Escape in a
+game. They have no keyboard, so typing there needs the Mac's. A gamepad works in a game as it does without a headset,
+and in MetalSharp while no game runs (see MetalSharp's user guide).
 
 Nothing on the Mac's screen is recorded. MetalSharp draws its interface a second time, into IOSurfaces it shares with
 metalvrd (`MVR_MSG_PANEL_OPEN`, `MVR_MSG_PANEL_POLL` in `protocol/metalvr_protocol.h`), and the home samples them
-(`daemon/home_panel.mm`). Any program on the Mac can do the same; one at a time has the panel. A press counts only if
-it began on the panel, so a trigger still held from a game starts nothing. `metalvrd --window-check MODEL out.png`
+(`daemon/home_panel.mm`). MetalSharp Wine's Mac driver does the same with its windows. Any program on the Mac can: it
+says which kind its screen is (`mvr_panel_kind`), and the newest of each kind shows. The home announces itself with a
+notification (`MVR_HOME_NOTIFICATION`), so nobody has to ask for it all the time. A press counts only if it began on
+the panel, so a trigger still held from a game starts nothing. `metalvrd --window-check MODEL out.png`
 checks all that without a headset, and `--sim-hand FILE` points the simulated headset's right controller.
 
 ### Sound

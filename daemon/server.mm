@@ -1031,11 +1031,13 @@ struct Server::Impl {
     }
     case MVR_MSG_PANEL_OPEN: {
       mvr_panel_open_request request{};
-      if (!as(request))
+      if (payload.size() < offsetof(mvr_panel_open_request, kind))
         return false;
-      const bool opened = HomePanel::shared().open(client.id, request);
-      logInfo(opened ? "client %llu: its window is in the home (%ux%u)" : "client %llu: no panel for it (%ux%u)",
-              static_cast<unsigned long long>(client.id), request.width, request.height);
+      std::memcpy(&request, payload.data(), std::min(payload.size(), sizeof(request)));
+      const bool opened = HomeScreens::shared().open(client.id, request);
+      logInfo("client %llu: %s in the home (%ux%u, %s)", static_cast<unsigned long long>(client.id),
+              opened ? "its window is" : "no place for it", request.width, request.height,
+              request.kind == MVR_PANEL_APP ? "MetalSharp's" : request.kind == MVR_PANEL_GAME ? "a game" : "a window");
       return respondResult(client, header.type, opened ? MVR_OK : MVR_ERR_SHARE);
     }
     case MVR_MSG_PANEL_POLL: {
@@ -1043,7 +1045,7 @@ struct Server::Impl {
       if (!as(request))
         return false;
       mvr_panel_poll_response response{};
-      if (!HomePanel::shared().poll(client.id, request, response))
+      if (!HomeScreens::shared().poll(client.id, request, response))
         response.result = MVR_ERR_STATE;
       return respond(client, header.type, response);
     }
@@ -1073,7 +1075,7 @@ struct Server::Impl {
         }
       }
 
-      HomePanel::shared().close(client.id);
+      HomeScreens::shared().close(client.id);
       {
         std::lock_guard<std::mutex> lock(mutex);
         if (session_owner == client.id)
@@ -1114,7 +1116,7 @@ Server::~Server() {
 bool Server::start() {
   Impl &s = *impl_;
   s.device = MTLCreateSystemDefaultDevice();
-  HomePanel::shared().setDevice(s.device);
+  HomeScreens::shared().setDevice(s.device);
   if (!s.device) {
     logInfo("no Metal device");
     return false;
@@ -1146,6 +1148,9 @@ bool Server::start() {
   if (::listen(s.listen_fd, 8) != 0)
     return false;
   const mvr_system_info info = s.driver->systemInfo();
+  HomeScreens::shared().announce(s.options.port);
+  if (!s.options.home_screens.empty())
+    HomeScreens::shared().remember(s.options.home_screens);
   logInfo("listening on 127.0.0.1:%u, driver '%s' (%s, %ux%u per eye, %.0f Hz)", s.options.port, s.driver->name(),
           info.system_name, info.eye_width, info.eye_height, info.refresh_hz);
   return true;

@@ -21,6 +21,7 @@ struct ServerOptions {
   // while no application draws, a streamed headset is sent the home (home.h); one on the Mac's own display draws it
   // itself
   bool home = false;
+  std::string home_screens; // the file the order of the home's screens is kept in (home_panel.h); empty: nowhere
   std::string home_logo; // the PNG it shows; empty: <metalvrd>/../share/metalvr/home-logo.png
 };
 

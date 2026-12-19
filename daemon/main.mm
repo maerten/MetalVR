@@ -326,15 +326,15 @@ int windowCheck(const std::string &logo, const std::string &key, const std::stri
     return 2;
   constexpr uint32_t kW = 2240, kH = 1440;
   IOSurfaceRef surface = windowPicture(picture, kW, kH);
-  HomePanel &panel = HomePanel::shared();
+  HomeScreens &panel = HomeScreens::shared();
   panel.setDevice(MTLCreateSystemDefaultDevice());
-  mvr_panel_open_request open{kW, kH, 2.0f, 1, {surface ? IOSurfaceGetID(surface) : 0}};
+  mvr_panel_open_request open{kW, kH, 2.0f, 1, {surface ? IOSurfaceGetID(surface) : 0}, MVR_PANEL_APP};
   int failures = 0;
   const auto expect = [&](bool good, const char *what) {
     std::printf("%s: %s\n", what, good ? "ok" : "FAIL");
     failures += !good;
   };
-  expect(panel.open(1, open) && !panel.open(2, open), "one program has the panel");
+  expect(panel.open(1, open), "a program has a screen");
 
   mvr_panel_poll_response response{};
   const auto poll = [&] {
@@ -366,10 +366,12 @@ int windowCheck(const std::string &logo, const std::string &key, const std::stri
   };
   HomeUniforms home{};
   uint32_t ticks = 0;
+  id<MTLTexture> pictures[HomeScreens::kScreens];
   int64_t now = nowNs() - 5'000'000'000; // a clock of its own, which stays behind the one the pictures below go by
   const auto frame = [&] {
     now += 10'000'000;
-    return panel.frame(aim, state, now, home, ticks);
+    home = {};
+    return panel.frame(aim, state, now, home, pictures, ticks);
   };
   const auto at = [](const mvr_panel_event *e, float x, float y) {
     return e && std::fabs(e->x - x) < 1.0f && std::fabs(e->y - y) < 1.0f;
@@ -419,6 +421,109 @@ int windowCheck(const std::string &logo, const std::string &key, const std::stri
   expect(poll() && !heard(MVR_PANEL_DOWN), "nor does one held since before the home came back");
   state[1].trigger = 0;
 
+  // Steam's window and a game's come up beside it, and each is carried to another place by its bar
+  const auto settle = [&] {
+    for (int i = 0; i < 150; ++i)
+      frame();
+  };
+  const auto show = [&](uint64_t owner, uint32_t kind) {
+    mvr_panel_open_request other = open;
+    other.kind = kind;
+    mvr_panel_poll_response ignored{};
+    return panel.open(owner, other) && panel.poll(owner, {0, 1}, ignored);
+  };
+  // where the screens of 1 (MetalSharp), 2 (Steam) and 3 (the game) are, from left to right
+  const auto yawOf = [&](uint32_t i) { return std::atan2(home.app_turn[i][1], home.app_turn[i][0]); };
+  std::vector<int> row; // index into home.app
+  const auto look = [&] {
+    settle();
+    row.clear();
+    for (int i = 0; i < 3; ++i)
+      if (home.app[i][0] > 0.5f)
+        row.push_back(i);
+    std::sort(row.begin(), row.end(), [&](int a, int b) { return yawOf(a) < yawOf(b); });
+    return row.size();
+  };
+  const auto pointAtBar = [&](float yaw, float radius, float height) {
+    const mvr_vec3 from{0, -0.3f, 0};
+    const mvr_vec3 d{radius * std::sin(yaw), -0.12f - height / 2 - kHomeBarDrop - from.y, -radius * std::cos(yaw)};
+    const float length = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    aim[1] = {quatMul(quatAxisAngle({0, 1, 0}, std::atan2(-d.x, -d.z)), quatAxisAngle({1, 0, 0}, std::asin(d.y / length))),
+              from};
+  };
+  const auto carry = [&](int from, float to) {
+    const float yaw = yawOf(row[from]), height = home.app[row[from]][3];
+    pointAtBar(yaw, 2.3f, height);
+    frame();
+    state[1].trigger = 1;
+    frame();
+    const bool took = ticks == 2;
+    for (int i = 1; i <= 40; ++i) {
+      pointAtBar(yaw + (to - yaw) * i / 40, 2.3f, height);
+      frame();
+    }
+    state[1].trigger = 0;
+    frame();
+    return took;
+  };
+  const auto kindAt = [&](int place) {
+    // told apart by who hears the pointer there
+    const float yaw = yawOf(row[place]);
+    const mvr_vec3 d{2.3f * std::sin(yaw), 0, -2.3f * std::cos(yaw)};
+    aim[1] = {quatAxisAngle({1, 0, 0}, 1.5f), {0, -0.12f, 0}}; // away first: a pointer that rests is not news
+    frame();
+    aim[1] = {quatAxisAngle({0, 1, 0}, std::atan2(-d.x, -d.z)), {0, -0.12f, 0}};
+    for (uint64_t owner = 1; owner <= 4; ++owner) {
+      mvr_panel_poll_response r{};
+      panel.poll(owner, {0, 1}, r);
+    }
+    frame();
+    frame();
+    for (uint64_t owner = 1; owner <= 4; ++owner) {
+      mvr_panel_poll_response r{};
+      if (panel.poll(owner, {0, 1}, r) && r.event_count && r.events[0].type == MVR_PANEL_MOVE)
+        return static_cast<int>(owner);
+    }
+    return 0;
+  };
+  expect(show(2, MVR_PANEL_WINDOW) && look() == 2 && kindAt(0) == 2 && kindAt(1) == 1 &&
+             std::fabs(yawOf(row[0]) + yawOf(row[1])) < 0.01f,
+         "Steam's window comes up on the left, and both share the view");
+  expect(carry(0, 0.9f) && look() == 2 && kindAt(0) == 1 && kindAt(1) == 2, "dragged to the right, the other goes left");
+  expect(carry(1, -0.9f) && look() == 2 && kindAt(0) == 2 && kindAt(1) == 1, "and back");
+  expect(show(3, MVR_PANEL_GAME) && look() == 3 && kindAt(0) == 2 && kindAt(1) == 3 && kindAt(2) == 1 &&
+             std::fabs(yawOf(row[1])) < 0.01f && home.app[row[1]][2] > home.app[row[0]][2] * 1.1f,
+         "a game comes up in the middle, larger");
+  expect(poll() && (response.flags & MVR_PANEL_GAME_OPEN), "which the others hear of");
+  expect(carry(2, -1.5f) && look() == 3 && kindAt(0) == 1 && kindAt(1) == 2 && kindAt(2) == 3,
+         "the last one to the first place moves both others");
+  expect(carry(1, 1.5f) && look() == 3 && kindAt(0) == 1 && kindAt(1) == 3 && kindAt(2) == 2, "the middle one to the last");
+  expect(show(4, MVR_PANEL_WINDOW) && look() == 3 && kindAt(2) == 4, "a newer window takes the place of the older");
+  panel.close(4);
+  expect(look() == 3 && kindAt(2) == 2, "which comes back after it");
+  if (!png.empty()) {
+    aim[0] = {quatAxisAngle({0, 1, 0}, 0.25f), {-0.2f, -0.35f, -0.2f}};
+    pointAtBar(yawOf(row[1]), 2.3f, home.app[row[1]][3]);
+    state[0] = state[1];
+    state[0].aim = aim[0];
+    state[1].aim = aim[1];
+    for (int hand = 0; hand < 2; ++hand)
+      state[hand].grip = state[hand].aim;
+    std::vector<uint8_t> three;
+    for (int i = 0; i < 8; ++i) {
+      drawTestPanel(model, width, height, three, false, state, logo);
+      std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    }
+    writePng(three, width, height, png + ".three.png");
+    state[0] = {};
+  }
+  panel.close(2);
+  panel.close(3);
+  expect(look() == 1 && std::fabs(home.app_at[0][2] + 1.75f) < 0.01f, "and alone it is as before");
+  aim[0] = {};
+  pointAt(300, 200);
+  poll();
+
   std::vector<uint8_t> bgra;
   for (int i = 0; i < 6; ++i) { // it fades in
     if (!drawTestPanel(model, width, height, bgra, false, state, logo)) {
@@ -427,7 +532,8 @@ int windowCheck(const std::string &logo, const std::string &key, const std::stri
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(80));
   }
-  expect(poll() && (response.flags & MVR_PANEL_VISIBLE), "its program hears that it is seen");
+  expect(poll() && (response.flags & MVR_PANEL_VISIBLE) && !(response.flags & MVR_PANEL_GAME_OPEN),
+         "its program hears that it is seen, and that no game is");
   for (uint32_t eye = 0; eye < 2 && picture.empty(); ++eye) {
     const uint32_t w = model.portrait_eyes ? width : width / 2, h = model.portrait_eyes ? height / 2 : height;
     uint64_t green = 0;
@@ -1017,6 +1123,13 @@ int main(int argc, char **argv) {
     }
 
     server_options.home = !no_home && (home || !std::strcmp(driver->name(), "alvr"));
+    if (std::strcmp(driver->name(), "sim")) {
+      [[NSFileManager defaultManager] createDirectoryAtPath:@(alvr.config_dir.c_str())
+                                withIntermediateDirectories:YES
+                                                 attributes:nil
+                                                      error:nil];
+      server_options.home_screens = alvr.config_dir + "/home-screens";
+    }
     const bool server_driver_needs_main_run_loop = driver->needsMainRunLoop();
     Server server(std::move(driver), server_options);
     g_server = &server;

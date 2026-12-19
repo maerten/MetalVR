@@ -9,6 +9,9 @@
 
 namespace metalvr {
 
+// The bar a program's window is moved by (app_panels): half its length, and how far under the window it is, meters
+constexpr float kHomeBarHalf = 0.21f, kHomeBarDrop = 0.065f;
+
 // needs metal_stdlib and "using namespace metal" in front of it
 inline NSString *const kHomeShaderSource = @R"(
 // ---- the home: deep space all around and the logo ahead ----
@@ -16,7 +19,8 @@ inline NSString *const kHomeShaderSource = @R"(
 struct Home {
   float4 columns[3]; // head to world
   float4 eye[2];     // each eye's position in the world, meters (the head is at the origin)
-  float4 logo;       // x: 1 when there is a logo; y: its height over its width
+  float4 logo;       // x: 1 when there is a logo; y: its height over its width; over a window, z: how high it hangs and
+                     // w: how far away (0: no window, and it hangs in the middle)
   float4 passthrough; // x: 1 when the headset's cameras are shown; y: the tangent of their half field of view;
                       // z: 1 when the picture holds both eyes side by side; w: 1 for controllers without a ring, 2 for
                       // ones drawn elsewhere (only the line they point along is)
@@ -29,12 +33,15 @@ struct Home {
   float4 hand_z[2];
   float4 hand_in0[2];
   float4 hand_in1[2];
-  // a program's window (home_panel.h): 1 when there is one, its corners' radius, its width and height; its middle and
-  // how far it has faded in; and where each controller points on it (u, v), how far away that is (0: elsewhere), and 1
-  // while it is pressed
-  float4 app;
-  float4 app_at;
+  // the programs' windows (home_panel.h), the one in front last. Of each: 1 when there is one, its corners' radius, its
+  // width and height; its middle and how far it has faded in; the cosine and sine of how far it is turned, and how
+  // brightly the bar under it glows. Then of each controller: where it points on a window (u, v), how far away that is
+  // (0: elsewhere), and 1 while it is pressed; and the number of that window
+  float4 app[3];
+  float4 app_at[3];
+  float4 app_turn[3];
   float4 app_hand[2];
+  float4 app_on;
   uint test_scene;
 };
 
@@ -142,9 +149,9 @@ static float4 logo_panel(float3 origin, float3 dir, constant Home &home, texture
   float2 uv;
   if (home.logo.x > 0.5) {
     // over a program's window when there is one, and otherwise in the middle
-    const bool over = home.app.x > 0.5;
+    const bool over = home.logo.w < 0.0;
     const float width = over ? 0.95 : 2.0;
-    const float3 center = over ? float3(0.0, home.app_at.y + home.app.w * 0.5 + 0.17, home.app_at.z)
+    const float3 center = over ? float3(0.0, home.logo.z, home.logo.w)
                                : float3(0.0, 0.05, -2.6);
     if (panel_hit(origin, dir, center, float2(width, width * home.logo.y), uv)) {
       float3 c = logo.sample(s, uv).rgb;
@@ -156,37 +163,65 @@ static float4 logo_panel(float3 origin, float3 dir, constant Home &home, texture
   return float4(0.0);
 }
 
+constant float kBarHalf = 0.21, kBarDrop = 0.065; // kHomeBarHalf, kHomeBarDrop
+
 // The colour of a hand's light
 static float3 hand_tint(int hand) { return hand == 0 ? float3(0.25, 0.55, 1.00) : float3(0.72, 0.38, 1.00); }
 
-// A program's window, with a dot where each controller points at it, as a colour and how much it covers
-static float4 app_panel(float3 origin, float3 dir, constant Home &home, texture2d<float> app) {
+// The programs' windows, with a dot where each controller points at one and a glowing bar under each to move it by, as
+// a colour and how much it covers
+static float4 app_panels(float3 origin, float3 dir, constant Home &home, array<texture2d<float>, 3> apps) {
   constexpr sampler smooth(filter::linear, mip_filter::linear, max_anisotropy(4), address::clamp_to_edge);
-  if (home.app.x < 0.5)
-    return float4(0.0);
-  const float t = (home.app_at.z - origin.z) / min(dir.z, -1e-3);
-  const float2 at = (origin + dir * t).xy - home.app_at.xy; // meters from its middle
-  const float2 size = home.app.zw;
-  const float2 uv = float2(at.x / size.x + 0.5, 0.5 - at.y / size.y);
-  const float2 corner = abs(at) - size * 0.5 + home.app.y;
-  const float outside = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - home.app.y;
-  const float pixel = clamp(fwidth(outside), 1e-4, 0.05);
-  // a little sharper than the distance asks for: it is text that is read here
-  float3 color = app.sample(smooth, uv, bias(-0.6)).rgb;
-  float cover = dir.z < -1e-3 ? clamp(0.5 - outside / pixel, 0.0, 1.0) : 0.0;
-  if (cover <= 0.0)
-    return float4(0.0);
-  color = mix(color, float3(0.30, 0.28, 0.38), clamp(1.0 - (abs(outside + 0.0015) - 0.0012) / pixel, 0.0, 1.0) * 0.7);
-  for (int i = 0; i < 2; ++i) {
-    if (home.app_hand[i].z <= 0.0)
+  float4 all = float4(0.0); // premultiplied
+  for (int n = 0; n < 3; ++n) {
+    if (home.app[n].x < 0.5)
       continue;
-    const float2 away = (uv - home.app_hand[i].xy) * size;
-    const float r = length(away), radius = home.app_hand[i].w > 0.5 ? 0.0075 : 0.0105;
-    const float disc = clamp(0.5 - (r - radius) / pixel, 0.0, 1.0), ring = clamp(0.5 - (r - radius - 0.003) / pixel, 0.0, 1.0);
-    color = mix(color, float3(0.0), ring * 0.55);
-    color = mix(color, home.app_hand[i].w > 0.5 ? float3(1.0) : mix(hand_tint(i), float3(1.0), 0.35), disc);
+    const float2 turn = home.app_turn[n].xy;
+    const float3 right = float3(turn.x, 0.0, turn.y), normal = float3(-turn.y, 0.0, turn.x);
+    const float toward = dot(dir, normal); // negative: it looks at the front
+    const float t = dot(home.app_at[n].xyz - origin, normal) / min(toward, -1e-3);
+    const float3 from = origin + dir * t - home.app_at[n].xyz;
+    const float2 at = float2(dot(from, right), from.y); // meters from its middle
+    const float2 size = home.app[n].zw;
+    const float2 uv = float2(at.x / size.x + 0.5, 0.5 - at.y / size.y);
+    const float2 corner = abs(at) - size * 0.5 + home.app[n].y;
+    const float outside = length(max(corner, 0.0)) + min(max(corner.x, corner.y), 0.0) - home.app[n].y;
+    const float pixel = clamp(fwidth(outside), 1e-4, 0.05);
+    // a little sharper than the distance asks for: it is text that is read here
+    float3 color = apps[n].sample(smooth, uv, bias(-0.6)).rgb;
+    if (toward > -1e-3 || t < 0.05)
+      continue;
+    const float cover = clamp(0.5 - outside / pixel, 0.0, 1.0) * home.app_at[n].w;
+    if (cover > 0.0) {
+      color = mix(color, float3(0.30, 0.28, 0.38), clamp(1.0 - (abs(outside + 0.0015) - 0.0012) / pixel, 0.0, 1.0) * 0.7);
+      for (int i = 0; i < 2; ++i) {
+        if (home.app_hand[i].z <= 0.0 || int(home.app_on[i]) != n)
+          continue;
+        const float2 away = (uv - home.app_hand[i].xy) * size;
+        const float far = home.app_hand[i].z / 1.75; // as large to the eye on a screen further away
+        const float r = length(away), radius = (home.app_hand[i].w > 0.5 ? 0.0075 : 0.0105) * far;
+        const float disc = clamp(0.5 - (r - radius) / pixel, 0.0, 1.0);
+        const float ring = clamp(0.5 - (r - radius - 0.003 * far) / pixel, 0.0, 1.0);
+        color = mix(color, float3(0.0), ring * 0.55);
+        color = mix(color, home.app_hand[i].w > 0.5 ? float3(1.0) : mix(hand_tint(i), float3(1.0), 0.35), disc);
+      }
+      all = float4(color * cover, cover) + all * (1.0 - cover);
+      continue;
+    }
+    // the bar: a rod of light that brightens as a controller points at it
+    const float glow = home.app_turn[n].z;
+    if (glow <= 0.0)
+      continue;
+    const float2 bar = float2(max(abs(at.x) - kBarHalf, 0.0), at.y + size.y * 0.5 + kBarDrop);
+    const float off = length(bar) - mix(0.0085, 0.0125, glow);
+    const float rod = clamp(0.5 - off / pixel, 0.0, 1.0);
+    const float halo = exp(-max(off, 0.0) * mix(55.0, 26.0, glow)) * mix(0.10, 0.55, glow);
+    const float3 tint = mix(hand_tint(0), hand_tint(1), clamp(at.x / kBarHalf * 0.5 + 0.5, 0.0, 1.0));
+    const float lit = max(rod * mix(0.62, 1.0, glow), halo) * home.app_at[n].w;
+    if (lit > 0.004)
+      all = float4(mix(tint, float3(1.0), rod * mix(0.25, 0.75, glow)) * lit, lit) + all * (1.0 - lit);
   }
-  return float4(color, cover * home.app_at.w);
+  return all.a > 0.0 ? float4(all.rgb / all.a, all.a) : all;
 }
 
 // Where a ray meets a capsule from `pa` to `pb` of radius `r`, or a negative number; `n` is the surface normal there
@@ -400,7 +435,7 @@ static float4 hands(float3 origin, float3 dir, constant Home &home) {
 struct HomeUniforms {
   float columns[3][4]; // head to world
   float eye[2][4];     // each eye's position in the world, meters
-  float logo[4];       // 1 when there is a logo, its height over its width
+  float logo[4];       // 1 when there is a logo, its height over its width; over a window, where it hangs (y and z)
   float passthrough[4]; // 1 when the cameras are shown, the tangent of their half field of view, 1 for stereo,
                         // 1 for controllers without a ring, 2 for ones drawn elsewhere
   float hand_pos[2][4]; // each controller: where it is, seen from the head
@@ -409,12 +444,15 @@ struct HomeUniforms {
   float hand_z[2][4];
   float hand_in0[2][4]; // thumbstick x and y, trigger, grip
   float hand_in1[2][4]; // buttons pressed, buttons touched, 1 when it is on, -1 left or 1 right
-  float app[4];         // a program's window (HomePanel::frame): 1 when there is one, corner radius, width, height
-  float app_at[4];      // its middle, and how far it has faded in
-  float app_hand[2][4]; // where each controller points on it, how far that is, and 1 while it is pressed
+  // the programs' windows (HomeScreens::frame), the one in front last
+  float app[3][4];      // 1 when there is one, corner radius, width, height
+  float app_at[3][4];   // its middle, and how far it has faded in
+  float app_turn[3][4]; // the cosine and sine of how far it is turned, and how brightly its bar glows
+  float app_hand[2][4]; // where each controller points on one, how far that is, and 1 while it is pressed
+  float app_on[4];      // which one that is, for each controller
   uint32_t test_scene;
   uint32_t pad[3];
 };
-static_assert(sizeof(HomeUniforms) == 384, "the shader's Home struct");
+static_assert(sizeof(HomeUniforms) == 512, "the shader's Home struct");
 
 } // namespace metalvr

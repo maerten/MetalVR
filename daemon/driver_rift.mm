@@ -422,7 +422,7 @@ struct HeldView {
 fragment float4 scene(VOut in [[stage_in]], constant Distortion &d [[buffer(0)]], constant Home &home [[buffer(1)]],
                       constant Lens &lens [[buffer(2)]], texture2d<float> logo [[texture(0)]],
                       texture2d<float> camera [[texture(1)]], texture2d<float> held [[texture(2)]],
-                      texture2d<float> app [[texture(3)]], constant HeldView &view_of_held [[buffer(3)]],
+                      array<texture2d<float>, 3> apps [[texture(3)]], constant HeldView &view_of_held [[buffer(3)]],
                       sampler s [[sampler(0)]]) {
   float2 t[3];
   channel_tangents(d, lens, in.position.xy, t);
@@ -448,7 +448,7 @@ fragment float4 scene(VOut in [[stage_in]], constant Distortion &d [[buffer(0)]]
     float3 dir = normalize(head_to_world * float3(t[c].x, -t[c].y, -1.0));
     float4 panel = logo_panel(origin, dir, home, logo, s);
     color[c] = mix(background[c], panel[c], panel.a);
-    const float4 window = app_panel(origin, dir, home, app);
+    const float4 window = app_panels(origin, dir, home, apps);
     color[c] = mix(color[c], window[c], window.a);
   }
   // the controllers are within arm's reach, in front of everything else. They are marched once, along the green
@@ -1736,7 +1736,7 @@ public:
       home.passthrough[2] = 1;
     }
     HeldView view_of_held{};
-    id<MTLTexture> held = nil, app = nil;
+    id<MTLTexture> held = nil, apps[HomeScreens::kScreens] = {};
     if (hands) {
       // the home, with the head at its origin
       home.eye[0][0] = -0.0315f;
@@ -1748,7 +1748,7 @@ public:
       placeHands(home, hands);
       const mvr_pose aims[2] = {hands[0].aim, hands[1].aim};
       uint32_t ticks = 0;
-      app = HomePanel::shared().frame(aims, hands, nowNs(), home, ticks);
+      HomeScreens::shared().frame(aims, hands, nowNs(), home, apps, ticks);
       held = drawHeld(cmd, model, quatIdentity(), home, hands, view_of_held);
     }
     id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:pass];
@@ -1756,7 +1756,8 @@ public:
     [enc setFragmentTexture:(hands && logo_ ? logo_ : blank_) atIndex:0];
     [enc setFragmentTexture:(camera ?: blank_) atIndex:1];
     [enc setFragmentTexture:(held ?: blank_) atIndex:2];
-    [enc setFragmentTexture:(app ?: blank_) atIndex:3];
+    for (uint32_t i = 0; i < HomeScreens::kScreens; ++i)
+      [enc setFragmentTexture:(apps[i] ?: blank_) atIndex:3 + i];
     [enc setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
     [enc setFragmentSamplerState:sampler_ atIndex:0];
     [enc setFragmentBytes:&home length:sizeof(home) atIndex:1];
@@ -2091,7 +2092,7 @@ private:
     const mvr_vec3 x = quatRotate(q, {1, 0, 0}), y = quatRotate(q, {0, 1, 0}), z = quatRotate(q, {0, 0, 1});
     HomeUniforms home{};
     HeldView view_of_held{};
-    id<MTLTexture> held = nil, app = nil;
+    id<MTLTexture> held = nil, apps[HomeScreens::kScreens] = {};
     const float columns[3][4] = {{x.x, x.y, x.z, 0}, {y.x, y.y, y.z, 0}, {z.x, z.y, z.z, 0}};
     std::memcpy(home.columns, columns, sizeof(columns));
     if (!texture) {
@@ -2122,7 +2123,7 @@ private:
       placeHands(home, hands);
       const mvr_pose aims[2] = {hands[0].aim, hands[1].aim};
       uint32_t ticks = 0;
-      app = HomePanel::shared().frame(aims, hands, nowNs(), home, ticks);
+      HomeScreens::shared().frame(aims, hands, nowNs(), home, apps, ticks);
       for (uint32_t hand = 0; hand < 2; ++hand)
         if (ticks & (1u << hand))
           haptic(hand, 0.012f, 0, 0.35f);
@@ -2137,7 +2138,8 @@ private:
       [enc setFragmentTexture:(logo_ ?: blank_) atIndex:0];
       [enc setFragmentTexture:(camera ?: blank_) atIndex:1];
       [enc setFragmentTexture:(held ?: blank_) atIndex:2];
-      [enc setFragmentTexture:(app ?: blank_) atIndex:3];
+      for (uint32_t i = 0; i < HomeScreens::kScreens; ++i)
+        [enc setFragmentTexture:(apps[i] ?: blank_) atIndex:3 + i];
       [enc setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
     }
     [enc setFragmentSamplerState:sampler_ atIndex:0];
@@ -2191,7 +2193,8 @@ private:
       [ce setFragmentTexture:(logo_ ?: blank_) atIndex:0];
       [ce setFragmentTexture:(camera ?: blank_) atIndex:1];
       [ce setFragmentTexture:(held ?: blank_) atIndex:2];
-      [ce setFragmentTexture:(app ?: blank_) atIndex:3];
+      for (uint32_t i = 0; i < HomeScreens::kScreens; ++i)
+        [ce setFragmentTexture:(apps[i] ?: blank_) atIndex:3 + i];
       [ce setFragmentBytes:&view_of_held length:sizeof(view_of_held) atIndex:3];
       [ce setFragmentSamplerState:sampler_ atIndex:0];
       [ce setFragmentBytes:&home length:sizeof(home) atIndex:1];

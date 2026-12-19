@@ -60,7 +60,7 @@ fragment float4 stream_sky(StreamOut in [[stage_in]], constant uint2 &face_size 
 
 fragment float4 stream_home(StreamOut in [[stage_in]], constant StreamEye &e [[buffer(0)]],
                             constant Home &home [[buffer(1)]], texture2d<float> logo [[texture(0)]],
-                            texturecube<float> sky [[texture(1)]], texture2d<float> app [[texture(2)]],
+                            texturecube<float> sky [[texture(1)]], array<texture2d<float>, 3> apps [[texture(2)]],
                             sampler s [[sampler(0)]]) {
   float2 uv = (in.position.xy - e.viewport.xy) / e.viewport.zw;
   float3 view = float3(mix(e.tangents.x, e.tangents.y, uv.x), mix(e.tangents.z, e.tangents.w, uv.y), -1.0);
@@ -70,7 +70,7 @@ fragment float4 stream_home(StreamOut in [[stage_in]], constant StreamEye &e [[b
   float3 color = sky.sample(s, far, level(0.0)).rgb;
   float4 panel = logo_panel(origin, dir, home, logo, s);
   color = mix(color, panel.rgb, panel.a);
-  float4 window = app_panel(origin, dir, home, app);
+  float4 window = app_panels(origin, dir, home, apps);
   color = mix(color, window.rgb, window.a);
   float4 hand = hands(origin, dir, home);
   color = mix(color, hand.rgb, hand.a);
@@ -317,7 +317,8 @@ bool StreamedHome::draw(const mvr_tracking_response &tracking, uint32_t eye_widt
     std::memcpy(home.hand_in0[hand], values[1], sizeof(values[1]));
     std::memcpy(home.hand_in1[hand], values[2], sizeof(values[2]));
   }
-  id<MTLTexture> app = HomePanel::shared().frame(aims, tracking.controllers, nowNs(), home, ticks_);
+  id<MTLTexture> apps[HomeScreens::kScreens];
+  HomeScreens::shared().frame(aims, tracking.controllers, nowNs(), home, apps, ticks_);
   StreamEyeUniforms eyes[2]{};
   ControllerEye model_eyes[2]{};
   for (int eye = 0; eye < 2; ++eye) {
@@ -358,7 +359,8 @@ bool StreamedHome::draw(const mvr_tracking_response &tracking, uint32_t eye_widt
   [enc setDepthStencilState:behind_];
   [enc setFragmentTexture:(logo_ ?: blank_) atIndex:0];
   [enc setFragmentTexture:sky_ atIndex:1];
-  [enc setFragmentTexture:(app ?: blank_) atIndex:2];
+  for (uint32_t i = 0; i < HomeScreens::kScreens; ++i)
+    [enc setFragmentTexture:(apps[i] ?: blank_) atIndex:2 + i];
   [enc setFragmentSamplerState:sampler_ atIndex:0];
   [enc setFragmentBytes:&home length:sizeof(home) atIndex:1];
   for (int eye = 0; eye < 2; ++eye) {
