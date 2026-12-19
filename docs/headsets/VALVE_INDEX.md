@@ -45,6 +45,7 @@ metalvr-lighthouse game APPID    # the Lighthouse server, then a Steam game in V
 | The Index controller profile in OpenXR | `native-index-touch` |
 | Positions of the head and controllers from the base stations, through libsurvive | `libsurvive` (libsurvive's own simulated room) |
 | The home showing the room through the front cameras | `passthrough` |
+| The home with the Index controllers in it, through the headset's lenses | `panel-home-index` |
 
 Built, but not covered by a test: SteamVR's Index controllers with each finger's curl and the hand skeleton, from
 MetalVR's SteamVR driver.

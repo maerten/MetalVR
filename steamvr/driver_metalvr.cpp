@@ -691,6 +691,36 @@ mvr_quat quatMultiply(const mvr_quat &a, const mvr_quat &b) {
           a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
 }
 
+// The tracking system's name. Games older than SteamVR's input profiles go by it, the headset's model and maker: they
+// know "oculus" and "lighthouse", and show and expect Vive wands with anything else. SteamVR's own driver for Quests
+// (vrlink) says "oculus" too.
+const char *trackingSystem(uint32_t headset) {
+  switch (headset) {
+  case MVR_HEADSET_RIFT_CV1:
+  case MVR_HEADSET_RIFT_S:
+  case MVR_HEADSET_QUEST_1:
+  case MVR_HEADSET_QUEST_2:
+  case MVR_HEADSET_QUEST_3:
+  case MVR_HEADSET_QUEST_3S:
+  case MVR_HEADSET_QUEST_PRO:
+    return "oculus";
+  default:
+    return "metalvr";
+  }
+}
+
+// The model a Quest is given, as SteamVR's own driver for Quests names it; null for the other headsets
+const char *questModel(uint32_t headset) {
+  switch (headset) {
+  case MVR_HEADSET_QUEST_1: return "Oculus Quest";
+  case MVR_HEADSET_QUEST_2: return "Oculus Quest2";
+  case MVR_HEADSET_QUEST_3: return "Oculus Quest3";
+  case MVR_HEADSET_QUEST_3S: return "Oculus Quest3S";
+  case MVR_HEADSET_QUEST_PRO: return "Oculus Quest Pro";
+  default: return nullptr;
+  }
+}
+
 // What SteamVR is told the controllers are: its own profile and models for the controllers in the user's hands,
 // so games' bindings for them apply as they are.
 struct ControllerLook {
@@ -720,19 +750,20 @@ ControllerLook lookFor(uint32_t headset, uint32_t kind) {
       return {"{oculus}/input/touch_profile.json",
               "oculus_touch",
               {"oculus_quest_pro_controller_left", "oculus_quest_pro_controller_right"},
-              {"Meta Quest Pro (Left Controller)", "Meta Quest Pro (Right Controller)"},
-              "Meta"};
+              {"Oculus Quest Pro (Left Controller)", "Oculus Quest Pro (Right Controller)"},
+              "Oculus"};
     return {"{oculus}/input/touch_profile.json",
             "oculus_touch",
             {"oculus_quest_plus_controller_left", "oculus_quest_plus_controller_right"},
-            {"Meta Quest 3 (Left Controller)", "Meta Quest 3 (Right Controller)"},
-            "Meta"};
+            {"Oculus Quest3 (Left Controller)", "Oculus Quest3 (Right Controller)"},
+            "Oculus"};
   case MVR_CONTROLLERS_PS_SENSE:
     // Sony's SteamVR driver's names are its own: shown as Touch controllers, whose bindings games have, with the
-    // Sense's face buttons on Touch's A, B, X and Y
+    // Sense's face buttons on Touch's A, B, X and Y. SteamVR has no model of them: they are this driver's own
+    // (resources/rendermodels), in the frame its Touch models have
     return {"{oculus}/input/touch_profile.json",
             "oculus_touch",
-            {"oculus_quest2_controller_left", "oculus_quest2_controller_right"},
+            {"{metalvr}metalvr_sense_left", "{metalvr}metalvr_sense_right"},
             {"PlayStation VR2 Sense (Left Controller)", "PlayStation VR2 Sense (Right Controller)"},
             "Sony"};
   case MVR_CONTROLLERS_STEAM_FRAME:
@@ -816,7 +847,7 @@ public:
     p->SetStringProperty(container_, vr::Prop_RenderModelName_String, look.render_model[hand_]);
     p->SetStringProperty(container_, vr::Prop_ModelNumber_String, look.model_number[hand_]);
     p->SetStringProperty(container_, vr::Prop_ManufacturerName_String, look.manufacturer);
-    p->SetStringProperty(container_, vr::Prop_TrackingSystemName_String, "metalvr");
+    p->SetStringProperty(container_, vr::Prop_TrackingSystemName_String, trackingSystem(headset_));
     p->SetStringProperty(container_, vr::Prop_SerialNumber_String, left ? "MetalVR-Touch-Left" : "MetalVR-Touch-Right");
     p->SetStringProperty(container_, vr::Prop_RegisteredDeviceType_String,
                          left ? "metalvr/MetalVR-Touch-Left" : "metalvr/MetalVR-Touch-Right");
@@ -1135,7 +1166,7 @@ public:
     const vr::PropertyContainerHandle_t c = p->TrackedDeviceToPropertyContainer(id);
     p->SetStringProperty(c, vr::Prop_ModelNumber_String, lighthouse_ ? "Valve SR Imp" : "Oculus Rift CV1 Sensor");
     p->SetStringProperty(c, vr::Prop_ManufacturerName_String, lighthouse_ ? "Valve" : "Oculus");
-    p->SetStringProperty(c, vr::Prop_TrackingSystemName_String, "metalvr");
+    p->SetStringProperty(c, vr::Prop_TrackingSystemName_String, lighthouse_ ? "metalvr" : "oculus"); // the headset's
     p->SetStringProperty(c, vr::Prop_SerialNumber_String, serial_.c_str());
     p->SetStringProperty(c, vr::Prop_RenderModelName_String, lighthouse_ ? "lh_basestation_vive" : "rift_camera");
     p->SetStringProperty(c, vr::Prop_ModeLabel_String, "");
@@ -1211,9 +1242,11 @@ public:
     auto *p = vr::VRProperties();
     const char *name = system.system_name[0] ? system.system_name : "MetalVR headset";
     headset_ = system.headset;
-    p->SetStringProperty(c, vr::Prop_ModelNumber_String, name);
-    p->SetStringProperty(c, vr::Prop_ManufacturerName_String, mvr_describe_headset(system.headset)->manufacturer);
-    p->SetStringProperty(c, vr::Prop_TrackingSystemName_String, "metalvr");
+    const char *quest = questModel(system.headset);
+    p->SetStringProperty(c, vr::Prop_ModelNumber_String, quest ? quest : name);
+    p->SetStringProperty(c, vr::Prop_ManufacturerName_String,
+                         quest ? "Oculus" : mvr_describe_headset(system.headset)->manufacturer);
+    p->SetStringProperty(c, vr::Prop_TrackingSystemName_String, trackingSystem(system.headset));
     p->SetStringProperty(c, vr::Prop_SerialNumber_String, "MetalVR-HMD");
     p->SetStringProperty(c, vr::Prop_RenderModelName_String, "generic_hmd");
     p->SetFloatProperty(c, vr::Prop_UserIpdMeters_Float, system.ipd > 0 ? system.ipd : 0.0635f);
@@ -1227,7 +1260,8 @@ public:
     p->SetBoolProperty(c, vr::Prop_DeviceProvidesBatteryStatus_Bool, false);
     p->SetBoolProperty(c, vr::Prop_DeviceCanPowerOff_Bool, false);
     container_ = c;
-    p->SetUint64Property(c, vr::Prop_CurrentUniverseId_Uint64, 0x4d56); // "MV": one fixed play space
+    p->SetUint64Property(c, vr::Prop_CurrentUniverseId_Uint64, kUniverse);
+    giveRoom(c, system);
     p->SetBoolProperty(c, vr::Prop_DisplayDebugMode_Bool, false);
     p->SetBoolProperty(c, vr::Prop_NeverTracked_Bool, false);
     log("metalvr: headset '%s', %ux%u per eye, %.0f Hz", name, system.eye_width, system.eye_height,
@@ -1239,6 +1273,47 @@ public:
     running_ = true;
     poses_ = std::thread([this] { poseThread(); });
     return vr::VRInitError_None;
+  }
+
+  // A Quest or Steam Frame knows its floor and keeps its own boundary, so SteamVR is told the room instead of asking
+  // for it: without one it opens Room Setup, a large program, at every start. A headset on the Mac's own display has
+  // no boundary of its own; its room stays the one set up in SteamVR.
+  static void giveRoom(vr::PropertyContainerHandle_t container, const mvr_system_info &system) {
+    if (system.headset < MVR_HEADSET_QUEST_1 || system.headset > MVR_HEADSET_STEAM_FRAME)
+      return;
+    auto *p = vr::VRProperties();
+    vr::ETrackedPropertyError error = vr::TrackedProp_Success;
+    std::string path = p->GetStringProperty(vr::VRDriverHandle(), vr::Prop_UserConfigPath_String, &error);
+    if (error != vr::TrackedProp_Success || path.empty()) {
+      log("metalvr: SteamVR did not say where its settings are (%d); it may open Room Setup", error);
+      return;
+    }
+    CreateDirectoryA(path.c_str(), nullptr); // SteamVR's folder for this driver's own settings
+    path += "\\room.vrchap";
+    const bool known = system.play_area_width > 0 && system.play_area_depth > 0;
+    const double width = known ? system.play_area_width : 2.0, depth = known ? system.play_area_depth : 2.0;
+    const double x = width / 2, z = depth / 2, top = 2.43;
+    FILE *file = std::fopen(path.c_str(), "wb");
+    if (!file) {
+      log("metalvr: the room could not be written to %s; SteamVR may open Room Setup", path.c_str());
+      return;
+    }
+    // poses come from metalvrd with the floor at 0 and the middle of the play area at the origin
+    const double corners[4][2] = {{-x, -z}, {-x, z}, {x, z}, {x, -z}};
+    std::fprintf(file, "{\n \"jsonid\": \"chaperone_info\",\n \"version\": 5,\n \"universes\": [{\n"
+                       "  \"universeID\": \"%llu\",\n  \"play_area\": [%.3f, %.3f],\n  \"collision_bounds\": [",
+                 static_cast<unsigned long long>(kUniverse), width, depth);
+    for (int i = 0; i < 4; ++i) {
+      const double *a = corners[i], *b = corners[(i + 1) % 4];
+      std::fprintf(file, "%s\n   [[%.3f, 0, %.3f], [%.3f, %.2f, %.3f], [%.3f, %.2f, %.3f], [%.3f, 0, %.3f]]",
+                   i ? "," : "", a[0], a[1], a[0], top, a[1], b[0], top, b[1], b[0], b[1]);
+    }
+    std::fprintf(file, "\n  ],\n  \"standing\": {\"translation\": [0, 0, 0], \"yaw\": 0},\n"
+                       "  \"seated\": {\"translation\": [0, 1.2, 0], \"yaw\": 0}\n }]\n}\n");
+    std::fclose(file);
+    p->SetStringProperty(container, vr::Prop_DriverProvidedChaperonePath_String, path.c_str());
+    p->SetBoolProperty(container, vr::Prop_DriverProvidedChaperoneVisibility_Bool, false); // the headset shows its own
+    log("metalvr: the room is %.1f x %.1f m%s", width, depth, known ? "" : " (the headset has not said)");
   }
 
   void Deactivate() override {
@@ -1408,6 +1483,7 @@ private:
     p->SetBoolProperty(container_, vr::Prop_DeviceIsCharging_Bool, (sample.flags & MVR_TRACKING_CHARGING) != 0);
   }
 
+  static constexpr uint64_t kUniverse = 0x4d56; // "MV": one fixed play space
   bool last_valid_ = false, last_connected_ = false;
   bool views_sent_ = false;
   bool battery_valid_ = false;
@@ -1430,21 +1506,64 @@ private:
 
 // ---- the VR application's windows ----
 
-// The window a VR game shows on the Mac's desktop is only its mirror, but clicking it makes the game macOS's frontmost
+// The window a VR game shows on the Mac's desktop is only its mirror, but with it the game becomes macOS's frontmost
 // application, and while it is SteamVR's frames to the headset fall to about ten a second (the game's GPU work and
-// SteamVR's compositor stall on each other; the GPU goes half idle). The game keeps rendering to the headset at full
-// rate while some other application is in front, so the game's top-level windows are made WS_EX_NOACTIVATE: Wine's
-// Mac driver then never brings the game to the front for them. A game already in front when it is found is moved back
-// behind SteamVR's own window. Off with "unfocusedGameWindows": false in the driver_metalvr settings.
+// SteamVR's compositor stall on each other; the GPU goes half idle). The game renders to the headset at full rate
+// while some other application is in front, so the game is never focused: its top-level windows are marked as a VR
+// application's (kVrProperty) and made WS_EX_NOACTIVATE. Wine's Mac driver then gives the Mac's focus back to the
+// application that had it, takes it no more, and lets the cursor go; clicks and the keys after one still reach the
+// game. A Wine without that only never activates the game for those windows; there the focus goes to SteamVR's own
+// window. Off with "unfocusedGameWindows": false in the driver_metalvr settings.
+//
+// Changing another process's window waits until that process answers its messages, and a game that is loading may not
+// for many seconds. SteamVR ends itself when a driver keeps its main thread for ten (and then starts without that
+// driver, in safe mode), so this has a thread of its own, which may wait as long as the game likes.
 class VrAppWindows {
 public:
+  // SteamVR's main thread: reads the setting and starts the thread, and never waits for a window
   void update() {
-    const ULONGLONG now = GetTickCount64();
-    if (now - checked_ < 1000)
+    enabled_ = readEnabled();
+    if (thread_ || !enabled_)
       return;
-    checked_ = now;
-    if (!enabled())
+    stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (stop_)
+      thread_ = CreateThread(nullptr, 0, run, this, 0, nullptr);
+    if (!thread_) {
+      log("metalvr: no thread for the VR applications' windows (%lu)", GetLastError());
+      enabled_ = false;
+      failed_ = true;
+    }
+  }
+
+  void stop() {
+    if (!thread_)
       return;
+    SetEvent(stop_);
+    if (WaitForSingleObject(thread_, 500) != WAIT_OBJECT_0) {
+      // still waiting for a game: the driver's code has to stay until it is done
+      HMODULE self = nullptr;
+      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                         reinterpret_cast<LPCWSTR>(&run), &self);
+      failed_ = true; // not started again
+      CloseHandle(thread_);
+      thread_ = nullptr;
+      return;
+    }
+    CloseHandle(thread_);
+    CloseHandle(stop_);
+    thread_ = stop_ = nullptr;
+  }
+
+private:
+  static DWORD WINAPI run(void *self) {
+    auto *windows = static_cast<VrAppWindows *>(self);
+    while (WaitForSingleObject(windows->stop_, 1000) == WAIT_TIMEOUT)
+      if (windows->enabled_)
+        windows->look();
+    return 0;
+  }
+
+  void look() {
     findApps();
     if (apps_.empty())
       return;
@@ -1456,15 +1575,15 @@ public:
         reinterpret_cast<LPARAM>(this));
   }
 
-private:
-  bool enabled() {
-    if (now_enabled_checked_ && GetTickCount64() - now_enabled_checked_ < 5000)
+  bool readEnabled() {
+    if (failed_)
+      return false;
+    if (enabled_read_ && GetTickCount64() - enabled_read_ < 5000)
       return enabled_;
-    now_enabled_checked_ = GetTickCount64();
+    enabled_read_ = GetTickCount64();
     vr::EVRSettingsError error = vr::VRSettingsError_None;
     const bool value = vr::VRSettings()->GetBool("driver_metalvr", "unfocusedGameWindows", &error);
-    enabled_ = error != vr::VRSettingsError_None || value;
-    return enabled_;
+    return error != vr::VRSettingsError_None || value;
   }
 
   static bool steamVrOwn(const wchar_t *exe) {
@@ -1511,38 +1630,61 @@ private:
         alive[pid] = known->second;
         continue;
       }
-      // a process that has not loaded the client yet is asked again a few seconds later
+      // a process that has not loaded the client yet is asked again: a new one every second, as a game loads the
+      // client while it starts and has the Mac's focus until it is found, and one that has run for a while less often
       auto later = not_yet_.find(pid);
       if (later != not_yet_.end() && GetTickCount64() < later->second) {
         waiting[pid] = later->second;
         continue;
       }
       if (!loadsVrClient(pid)) {
-        waiting[pid] = GetTickCount64() + 3000;
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG since = seen_.emplace(pid, now).first->second;
+        waiting[pid] = now + (now - since < 60000 ? 900 : 5000);
       } else {
         alive[pid] = true;
         char name[MAX_PATH];
         WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, -1, name, sizeof(name), nullptr, nullptr);
-        log("metalvr: %s (pid %lu) is a VR application: its windows stay out of the way of the headset",
+        log("metalvr: %s (pid %lu) is a VR application: it is never focused on the Mac",
             name, static_cast<unsigned long>(pid));
       }
     }
     CloseHandle(snap);
     apps_.swap(alive);
     not_yet_.swap(waiting);
+    for (auto it = seen_.begin(); it != seen_.end();)
+      it = not_yet_.count(it->first) ? std::next(it) : seen_.erase(it);
   }
+
+  // Wine's METALSHARP_VR_PROP (include/ntuser.h): set to kVrShown, and read by the Mac driver when the window's
+  // extended style changes; it answers with kVrUnfocused
+  static constexpr const wchar_t *kVrProperty = L"__wine_metalsharp_vr_application";
+  static constexpr ULONG_PTR kVrShown = 1, kVrUnfocused = 2;
 
   void window(HWND hwnd) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
-    if (!apps_.count(pid) || GetWindow(hwnd, GW_OWNER))
+    if (!apps_.count(pid) || GetWindow(hwnd, GW_OWNER) || !IsWindowVisible(hwnd))
       return;
-    const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (!(ex & WS_EX_NOACTIVATE))
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    auto state = reinterpret_cast<ULONG_PTR>(GetPropW(hwnd, kVrProperty));
+    if (state == 0) {
+      SetPropW(hwnd, kVrProperty, reinterpret_cast<HANDLE>(kVrShown));
+      if (ex & WS_EX_NOACTIVATE) // there has to be a change to notice
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~static_cast<LONG_PTR>(WS_EX_NOACTIVATE));
+      ex = 0;
+    }
+    if (!(ex & WS_EX_NOACTIVATE)) {
+      ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
       SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
-    if (GetForegroundWindow() == hwnd)
-      if (HWND monitor = monitorWindow())
-        SetForegroundWindow(monitor);
+    }
+    if (GetForegroundWindow() != hwnd)
+      return;
+    state = reinterpret_cast<ULONG_PTR>(GetPropW(hwnd, kVrProperty));
+    if (state == kVrUnfocused)
+      SetForegroundWindow(GetDesktopWindow()); // no window's: the Mac's focus is some other application's
+    else if (HWND monitor = monitorWindow())
+      SetForegroundWindow(monitor);
   }
 
   // SteamVR's status window, the one to be in front instead of the game
@@ -1569,10 +1711,14 @@ private:
 
   std::map<DWORD, bool> apps_;
   std::map<DWORD, ULONGLONG> not_yet_; // when a process without the client is asked again
+  std::map<DWORD, ULONGLONG> seen_;    // and when it was first seen
   DWORD monitor_pid_ = 0;
-  ULONGLONG checked_ = 0;
-  ULONGLONG now_enabled_checked_ = 0;
-  bool enabled_ = true;
+  // SteamVR's main thread's
+  HANDLE thread_ = nullptr;
+  HANDLE stop_ = nullptr;
+  ULONGLONG enabled_read_ = 0;
+  bool failed_ = false;
+  std::atomic<bool> enabled_{true};
 };
 
 // ---- the driver ----
@@ -1603,6 +1749,7 @@ public:
   }
 
   void Cleanup() override {
+    app_windows_.stop();
     // SteamVR may still reach a device while it shuts down: the devices stay until the driver is unloaded (their
     // threads stopped in Deactivate)
     (void)headset_.release();

@@ -24,6 +24,8 @@
 #include "common.h"
 #include "compositor.h"
 #include "encoder.h"
+#include "home.h"
+#include "home_panel.h"
 #include "metalvr_math.h"
 #include "shared_texture.h"
 
@@ -132,6 +134,10 @@ struct Server::Impl {
   int64_t encode_ns_total = 0; // time spent handing frames to the encoder, which blocks when it is behind
   int64_t last_report_ns = 0;
   uint64_t last_report_frames = 0;
+  // when an application's frame last went to the headset; the home shows once there has been none for a while
+  std::atomic<int64_t> last_app_frame_ns{0};
+  static constexpr int64_t kShowAppFrameNs = 1'000'000'000;
+  std::thread home_thread;
 
   // --- stale frames ---------------------------------------------------------------------------------------------
   // SteamVR's compositor runs in a process of its own and hands each frame over through a keyed mutex that, under
@@ -631,13 +637,7 @@ struct Server::Impl {
     compose_ns_total += nowNs() - begin;
     ++composed;
 
-    if (!options.snapshot_path.empty() && composed == options.snapshot_frame) {
-      if (writePixelBufferPNG(buffer, options.snapshot_path.c_str()))
-        logInfo("wrote composed frame %llu to %s", static_cast<unsigned long long>(composed),
-                options.snapshot_path.c_str());
-      else
-        logInfo("could not write %s", options.snapshot_path.c_str());
-    }
+    writeSnapshotWhenDue(buffer);
     if (g_snapshot_requested) {
       g_snapshot_requested = 0;
       const char *home = std::getenv("HOME");
@@ -694,6 +694,7 @@ struct Server::Impl {
       keyframe = keyframe || keyframe_wanted;
       keyframe_wanted = false;
     }
+    last_app_frame_ns = nowNs();
     const int64_t encode_begin = nowNs();
     FrameInfo info;
     info.sample_id = request.sample_id;
@@ -750,6 +751,145 @@ struct Server::Impl {
       encode_ns_total = 0;
     }
     return MVR_OK;
+  }
+
+  // --snapshot: the frame it names, as a PNG; frame_mutex held
+  void writeSnapshotWhenDue(CVPixelBufferRef buffer) {
+    if (options.snapshot_path.empty() || composed != options.snapshot_frame)
+      return;
+    if (writePixelBufferPNG(buffer, options.snapshot_path.c_str()))
+      logInfo("wrote composed frame %llu to %s", static_cast<unsigned long long>(composed),
+              options.snapshot_path.c_str());
+    else
+      logInfo("could not write %s", options.snapshot_path.c_str());
+  }
+
+  bool applicationShows() const {
+    const int64_t last = last_app_frame_ns;
+    return last && nowNs() - last < kShowAppFrameNs;
+  }
+
+  // A streamed headset shows only what is sent to it, so between applications it is sent the home, at its own refresh
+  // rate and drawn for its newest poses. An application's frames take over as soon as they come.
+  void homeThread() {
+    std::unique_ptr<StreamedHome> home;
+    bool showing = false;
+    int64_t wake = 0, report_ns = 0, draw_ns = 0;
+    uint64_t last_sample = 0, frames = 0;
+    while (!stopping) {
+      if (!driver->connected() || applicationShows()) {
+        if (showing)
+          logDebug("the home gives way%s", driver->connected() ? " to an application" : ": the headset is gone");
+        showing = false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        continue;
+      }
+      @autoreleasepool {
+        if (!home) {
+          home = std::make_unique<StreamedHome>(device, options.home_logo);
+          if (!home->ready())
+            return; // it said why; the headset stays dark between applications
+        }
+        const mvr_system_info system = driver->systemInfo();
+        const int64_t period = static_cast<int64_t>(1e9 / (system.refresh_hz > 1.0f ? system.refresh_hz : 72.0f));
+        int64_t now = nowNs();
+        wake += period;
+        if (wake <= now)
+          wake += ((now - wake) / period + 1) * period;
+        std::this_thread::sleep_for(std::chrono::nanoseconds(wake - now));
+
+        // Without a new sample there is nothing to name the frame by, nor anything new to show. One that is about to
+        // come is waited for, and the next frame is timed to start just after the one that follows it: looking at fixed
+        // times only would miss every sample that comes a moment later, and show a frame less.
+        mvr_tracking_response tracking{};
+        const int64_t looked = nowNs();
+        bool fresh = false;
+        for (;;) {
+          driver->tracking(nowNs(), tracking);
+          fresh = (tracking.flags & MVR_TRACKING_HEAD_VALID) && (tracking.flags & MVR_TRACKING_PRESENTING) &&
+                  tracking.sample_id && tracking.sample_id != last_sample;
+          if (fresh || stopping || nowNs() - looked > period)
+            break;
+          std::this_thread::sleep_for(std::chrono::microseconds(500));
+        }
+        if (!fresh)
+          continue;
+        if (nowNs() - looked > 1'000'000)
+          wake = nowNs();
+        last_sample = tracking.sample_id;
+
+        std::lock_guard<std::mutex> lock(frame_mutex);
+        if (applicationShows())
+          continue;
+        const VideoParams params = driver->videoParams();
+        if (!params.frame_width || !params.frame_height)
+          continue;
+        if (!compositor->configure(params.frame_width, params.frame_height, params.foveation) ||
+            !encoder->configure(params))
+          return;
+        if (!showing) {
+          showing = true;
+          home->restart();
+          report_ns = nowNs();
+          frames = 0;
+          draw_ns = 0;
+          encoder->takeStats();
+          logInfo("the headset shows MetalVR's home");
+        }
+        const int64_t begin = nowNs();
+        const bool squeezed = params.foveation.enabled;
+        const HomeControllers shape = homeControllers(system.headset, system.controllers);
+        ComposeFrame frame;
+        const bool drawn = home->draw(tracking, squeezed ? params.foveation.eye_width : params.frame_width / 2,
+                                      squeezed ? params.foveation.eye_height : params.frame_height, shape, frame);
+        for (uint32_t hand = 0; drawn && hand < 2; ++hand)
+          if (home->ticks() & (1u << hand))
+            driver->haptic(hand, 0.012f, 0, 0.35f);
+        CVPixelBufferRef buffer = drawn ? compositor->compose(frame) : nullptr;
+        if (!buffer) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(200));
+          continue;
+        }
+        ++composed;
+        writeSnapshotWhenDue(buffer);
+        if (g_snapshot_requested) {
+          g_snapshot_requested = 0;
+          const char *dir = std::getenv("HOME");
+          const std::string path = std::string(dir ? dir : "/tmp") + "/.metalsharp/logs/metalvr-home.png";
+          logInfo(writePixelBufferPNG(buffer, path.c_str()) ? "wrote the home to %s" : "could not write %s",
+                  path.c_str());
+        }
+        bool keyframe = driver->consumeKeyframeRequest();
+        {
+          std::lock_guard<std::mutex> state(mutex);
+          keyframe = keyframe || keyframe_wanted;
+          keyframe_wanted = false;
+        }
+        FrameInfo info;
+        info.sample_id = tracking.sample_id;
+        info.display_time_ns = begin + 2 * period;
+        info.submitted_ns = begin;
+        info.composed_ns = nowNs();
+        encoder->encode(buffer, info, keyframe);
+        CVPixelBufferRelease(buffer);
+        ++frames;
+        now = nowNs();
+        draw_ns += now - begin;
+        if (g_verbose && now - report_ns > 10'000'000'000) {
+          const Encoder::Stats encoded = encoder->takeStats();
+          logDebug("home: %.1f frames/s, drawing %.2f ms, encode %.2f ms (max %.2f), %llu dropped",
+                   frames / ((now - report_ns) / 1e9), draw_ns / 1e6 / frames, encoded.mean_latency_ms,
+                   encoded.max_latency_ms, static_cast<unsigned long long>(encoded.dropped_total));
+          report_ns = now;
+          frames = 0;
+          draw_ns = 0;
+        }
+        // an application's report covers its own frames alone
+        last_report_ns = 0;
+        last_report_frames = composed;
+        compose_ns_total = encode_ns_total = 0;
+      }
+    }
   }
 
   // false when the connection should close
@@ -889,6 +1029,26 @@ struct Server::Impl {
       driver->haptic(request.hand, request.duration_s, request.frequency_hz, request.amplitude);
       return respondResult(client, header.type, MVR_OK);
     }
+    case MVR_MSG_PANEL_OPEN: {
+      mvr_panel_open_request request{};
+      if (payload.size() < offsetof(mvr_panel_open_request, kind))
+        return false;
+      std::memcpy(&request, payload.data(), std::min(payload.size(), sizeof(request)));
+      const bool opened = HomeScreens::shared().open(client.id, request);
+      logInfo("client %llu: %s in the home (%ux%u, %s)", static_cast<unsigned long long>(client.id),
+              opened ? "its window is" : "no place for it", request.width, request.height,
+              request.kind == MVR_PANEL_APP ? "MetalSharp's" : request.kind == MVR_PANEL_GAME ? "a game" : "a window");
+      return respondResult(client, header.type, opened ? MVR_OK : MVR_ERR_SHARE);
+    }
+    case MVR_MSG_PANEL_POLL: {
+      mvr_panel_poll_request request{};
+      if (!as(request))
+        return false;
+      mvr_panel_poll_response response{};
+      if (!HomeScreens::shared().poll(client.id, request, response))
+        response.result = MVR_ERR_STATE;
+      return respond(client, header.type, response);
+    }
     default:
       return false;
     }
@@ -915,6 +1075,7 @@ struct Server::Impl {
         }
       }
 
+      HomeScreens::shared().close(client.id);
       {
         std::lock_guard<std::mutex> lock(mutex);
         if (session_owner == client.id)
@@ -955,6 +1116,7 @@ Server::~Server() {
 bool Server::start() {
   Impl &s = *impl_;
   s.device = MTLCreateSystemDefaultDevice();
+  HomeScreens::shared().setDevice(s.device);
   if (!s.device) {
     logInfo("no Metal device");
     return false;
@@ -986,6 +1148,9 @@ bool Server::start() {
   if (::listen(s.listen_fd, 8) != 0)
     return false;
   const mvr_system_info info = s.driver->systemInfo();
+  HomeScreens::shared().announce(s.options.port);
+  if (!s.options.home_screens.empty())
+    HomeScreens::shared().remember(s.options.home_screens);
   logInfo("listening on 127.0.0.1:%u, driver '%s' (%s, %ux%u per eye, %.0f Hz)", s.options.port, s.driver->name(),
           info.system_name, info.eye_width, info.eye_height, info.refresh_hz);
   return true;
@@ -993,6 +1158,8 @@ bool Server::start() {
 
 void Server::run() {
   Impl &s = *impl_;
+  if (s.options.home && !s.driver->displaysFrames())
+    s.home_thread = std::thread([impl = impl_.get()] { impl->homeThread(); });
   while (!s.stopping) {
     // accept is not woken by another thread, so the stop flag is polled
     pollfd waiting{s.listen_fd, POLLIN, 0};
@@ -1017,6 +1184,9 @@ void Server::run() {
     Impl *impl = impl_.get();
     std::thread([impl, fd] { impl->serve(fd); }).detach();
   }
+  s.stopping = true;
+  if (s.home_thread.joinable())
+    s.home_thread.join();
   // connections still open end here; their threads see the close and leave
   std::set<int> fds;
   {

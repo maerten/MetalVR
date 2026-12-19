@@ -268,7 +268,8 @@ starts, and `start()` fails if ALVR's effective settings still disagree:
 | `video.foveated_encoding` | off, or on with `--foveated-encoding` | the client undoes the squeeze, so the frame must have it exactly when the client is told it does (below) |
 | `video.encoder_config.use_full_range` (+ server override) | limited range | with full range the client rescales the decoded picture, assuming its decoder treated the stream as limited |
 | `use_10bit`, `hdr.enable_hdr`, `encoding_gamma` (+ server overrides) | 8-bit, off, 1.0 | not produced |
-| `audio.game_audio`, `audio.microphone` | off | not implemented |
+| `audio.game_audio` | on | the games' sound is sent (below) |
+| `audio.microphone` | off | not implemented |
 | `headset.controllers.steamvr_pipeline_frames` | 0 | otherwise controllers are predicted that much short of the head, for SteamVR to finish |
 | `headset.controllers.left_controller_{position,rotation}_offset` | 0 | the defaults fit SteamVR's controller models; zero is the grip pose |
 | `connection.client_discovery.auto_trust_clients` | off | only the headsets named to metalvrd may connect |
@@ -279,6 +280,57 @@ is ALVR's default and can be changed in `session.json` while metalvrd is stopped
 and rewrites the file), or through ALVR's dashboard API from the same machine.
 
 **The encoder must therefore produce video-range (16–235) 8-bit 4:2:0.**
+
+### The home
+
+A streamed headset shows only what is sent to it. While no application draws, `metalvrd` sends it MetalVR's home: deep
+space all around, the logo ahead and the controllers. It is the scene the Rift's home shows (`daemon/home_shader.h`), drawn for the headset's newest pose at
+its refresh rate (`daemon/home.mm`) and encoded like an application's frames. The first frame of an application takes
+over, and the home comes back a second after its last one. The logo hangs in front of the head when the home appears,
+and comes to the front again once the head has been turned well away from it, or been somewhere else, for a few
+seconds. `--no-home` sends nothing instead; `metalvrd --home-check out.png` draws it without a headset, and
+`--driver sim --home` streams it to the simulated one.
+
+### MetalSharp in the home
+
+While MetalSharp runs, its window hangs in the home of every headset, under the logo, and the controllers work it, so
+games are started and set up without taking the headset off:
+
+| Controller | What it does |
+| --- | --- |
+| pointing | moves the pointer; a dot shows where, and the line from the controller ends there |
+| trigger, or A / X | clicks; held while pointing elsewhere, drags |
+| thumbstick, or a Vive wand's trackpad | scrolls |
+| B / Y | goes back: closes the keyboard, or what is open |
+
+The hand that clicked last moves the pointer; the other takes over by clicking. A keyboard appears while a text field
+is in use. Files are chosen in MetalSharp's own window; web pages open on the Mac's screen, and MetalSharp says so.
+
+Up to three screens hang side by side: MetalSharp, the newest window of a Windows program, such as Steam's, and a game
+that is not for VR, larger, like in a theater. Each has a glowing bar under it. Hold the trigger on the bar and move the
+screen to another place, and the others make room. A game that is for VR takes the whole headset, as before.
+
+With MetalSharp Wine, a controller is the mouse on those two screens, and B or Y is the right button, or Escape in a
+game. They have no keyboard, so typing there needs the Mac's. A gamepad works in a game as it does without a headset,
+and in MetalSharp while no game runs (see MetalSharp's user guide).
+
+Nothing on the Mac's screen is recorded. MetalSharp draws its interface a second time, into IOSurfaces it shares with
+metalvrd (`MVR_MSG_PANEL_OPEN`, `MVR_MSG_PANEL_POLL` in `protocol/metalvr_protocol.h`), and the home samples them
+(`daemon/home_panel.mm`). MetalSharp Wine's Mac driver does the same with its windows. Any program on the Mac can: it
+says which kind its screen is (`mvr_panel_kind`), and the newest of each kind shows. The home announces itself with a
+notification (`MVR_HOME_NOTIFICATION`), so nobody has to ask for it all the time. A press counts only if it began on
+the panel, so a trigger still held from a game starts nothing. `metalvrd --window-check MODEL out.png`
+checks all that without a headset, and `--sim-hand FILE` points the simulated headset's right controller.
+
+### Sound
+
+ALVR records what the PC plays and sends that. On a Mac that would take the person's permission and every program's
+sound, so `patches/alvr/0004` has ALVR send what it is given instead (`alvr_send_game_audio`), and games give their own:
+MetalSharp Wine's sound driver sends each stream to `metalvrd` over UDP on the loopback interface, on `metalvrd`'s port
+number, and keeps it off the Mac's speakers while a headset takes it. When the headset disconnects or `metalvrd` stops,
+the stream is on the Mac again within a second. `daemon/headset_audio.h` describes the packets; `metalvrd --audio-check`
+checks the mixing. It needs a MetalSharp Wine newer than 16.0; with an older one, and for programs that do not run in
+MetalSharp Wine, the sound stays on the Mac.
 
 ### Foveated encoding
 
@@ -294,7 +346,7 @@ sends the gaze and stretches around it.
 
 ## Not implemented
 
-- Audio in either direction.
+- The headset's microphone.
 - Body, face and eye tracking. (Bare hands are passed on: the joints ALVR's client sends are OpenXR's
   `XR_EXT_hand_tracking`.)
 - Changing the refresh rate: `XR_FB_display_refresh_rate` lists the headset's rates, and the stream stays at the

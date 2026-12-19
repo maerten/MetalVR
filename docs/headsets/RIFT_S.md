@@ -30,6 +30,7 @@ Without that, the headset tracks rotation only.
 | Finding it on USB (`2833:0051`), its three HID interfaces, power-on and keep-alive, the screen following the proximity sensor | `headset_protocol_check` |
 | Its IMU with its own calibration (firmware block 0x0e) | `headset_protocol_check` |
 | The portrait 1440×2560 panel split into two eyes, each turned, with Monado's lens values | `panel-rift-s` |
+| MetalVR's home with the Rift S's controllers in it, through the headset's lenses | `panel-home-rift-s` |
 | Touch controllers: buttons, stick, trigger, grip, touches and rotation, through the headset's radio | `headset_protocol_check` |
 | Position from its cameras: their calibration (firmware block 0x0f), their lenses fitted for Basalt, the camera frames' layout, auto exposure, and Basalt's visual-inertial tracking | `headset_protocol_check`, `rift-s-tracking` (a synthetic Rift S tracked to 0.2 cm over a 5 m path) |
 

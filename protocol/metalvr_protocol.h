@@ -56,6 +56,9 @@ enum mvr_message {
   MVR_MSG_SYSTEM = 11, /* the headset as it is now; it changes when one connects */
   MVR_MSG_REFERENCES = 12, /* the tracking sensors that watch the play space, where they stand */
   MVR_MSG_HANDS = 13,      /* the hands' joints, from a headset that tracks hands (MVR_SYSTEM_HAND_TRACKING) */
+  /* a window of a program on the Mac, shown in the home and worked with the controllers (MetalSharp's own) */
+  MVR_MSG_PANEL_OPEN = 14,
+  MVR_MSG_PANEL_POLL = 15,
 };
 
 /* every response starts with one of these */
@@ -231,6 +234,67 @@ typedef struct mvr_swapchain_create_request {
 typedef struct mvr_swapchain_destroy_request {
   uint32_t swapchain_id;
 } mvr_swapchain_destroy_request;
+
+/* ---- a panel in the home ----
+ * A program on this Mac draws its window into global IOSurfaces (BGRA, 8 bits, sRGB, opaque) and the home shows it on a
+ * screen. A connection has one panel, until it closes; opening again replaces its pictures (a window of another size).
+ * The home shows up to three at once, one of each kind: the one opened last. The program polls, often while
+ * MVR_PANEL_VISIBLE is set and now and then otherwise: the request names its newest finished picture, and the response
+ * brings what the controllers did.
+ * The server says when the home shows with a notification (notify(3)), so that programs need not ask: MVR_HOME_NOTIFICATION
+ * with the port after it, whose state is the second (CLOCK_MONOTONIC_RAW) the home was last drawn in. */
+#define MVR_PANEL_IMAGES 3u
+#define MVR_PANEL_MAX_EVENTS 16u
+#define MVR_HOME_NOTIFICATION "com.metalsharp.metalvr.home."
+
+enum mvr_panel_kind {
+  MVR_PANEL_APP = 0,    /* MetalSharp */
+  MVR_PANEL_WINDOW = 1, /* a Windows program's window, like Steam's */
+  MVR_PANEL_GAME = 2,   /* a game that is not for VR */
+  MVR_PANEL_KINDS = 3,
+};
+
+typedef struct mvr_panel_open_request {
+  uint32_t width; /* pixels, of every image */
+  uint32_t height;
+  float scale; /* pixels a point: events are in points */
+  uint32_t image_count;
+  uint32_t iosurface_ids[MVR_PANEL_IMAGES];
+  uint32_t kind; /* mvr_panel_kind; a program may leave it off the end, and is MVR_PANEL_APP then */
+} mvr_panel_open_request;
+
+typedef struct mvr_panel_poll_request {
+  uint32_t image;  /* which of the images holds the newest picture */
+  uint32_t serial; /* that picture's own number, not 0; 0 with no picture yet */
+} mvr_panel_poll_request;
+
+enum mvr_panel_flags {
+  MVR_PANEL_VISIBLE = 1u << 0, /* the home is on the headset: worth drawing for */
+  MVR_PANEL_GAME_OPEN = 1u << 1, /* a game has a screen: a gamepad is for that */
+};
+
+enum mvr_panel_event_type {
+  MVR_PANEL_MOVE = 1,   /* the pointer is at x, y */
+  MVR_PANEL_DOWN = 2,   /* pressed there, like a mouse's left button */
+  MVR_PANEL_UP = 3,
+  MVR_PANEL_LEAVE = 4,  /* nothing points at the panel any more */
+  MVR_PANEL_SCROLL = 5, /* by dx, dy points: positive moves the content right and down, as a trackpad's does */
+  MVR_PANEL_BACK = 6,   /* B or Y: out of what is open, like Escape */
+};
+
+typedef struct mvr_panel_event {
+  uint32_t type;
+  float x, y; /* points, from the top left */
+  float dx, dy;
+} mvr_panel_event;
+
+typedef struct mvr_panel_poll_response {
+  uint32_t result;
+  uint32_t flags;  /* mvr_panel_flags */
+  uint32_t serial; /* the newest picture the server has taken: every image but the next one named may be drawn to */
+  uint32_t event_count;
+  mvr_panel_event events[MVR_PANEL_MAX_EVENTS];
+} mvr_panel_poll_response;
 
 typedef struct mvr_frame_wait_response {
   uint32_t result;

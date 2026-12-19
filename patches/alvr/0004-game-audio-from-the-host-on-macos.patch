@@ -1,0 +1,136 @@
+diff --git a/alvr/server_core/src/c_api.rs b/alvr/server_core/src/c_api.rs
+--- a/alvr/server_core/src/c_api.rs
++++ b/alvr/server_core/src/c_api.rs
+@@ -460,6 +460,18 @@
+                 amplitude,
+             });
+         }
++    }
++}
++
++/// Sends interleaved stereo 16-bit samples at 48000 Hz to the client. Returns false when no client plays sound.
++#[cfg(target_os = "macos")]
++#[no_mangle]
++pub unsafe extern "C" fn alvr_send_game_audio(samples: *const i16, frames_count: u32) -> bool {
++    if let Some(context) = &*SERVER_CORE_CONTEXT.read() {
++        let samples = std::slice::from_raw_parts(samples as *const u8, frames_count as usize * 4);
++        context.send_game_audio(samples)
++    } else {
++        false
+     }
+ }
+ 
+diff --git a/alvr/server_core/src/connection.rs b/alvr/server_core/src/connection.rs
+--- a/alvr/server_core/src/connection.rs
++++ b/alvr/server_core/src/connection.rs
+@@ -728,11 +728,11 @@
+         initial_settings.video.preferred_codec
+     };
+ 
+-    #[cfg_attr(target_os = "linux", allow(unused_variables))]
++    #[cfg_attr(any(target_os = "linux", target_os = "macos"), allow(unused_variables))]
+     let game_audio_sample_rate = if let Switch::Enabled(game_audio_config) =
+         &initial_settings.audio.game_audio
+     {
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+         {
+             let game_audio_device =
+                 alvr_audio::AudioDevice::new_output(game_audio_config.device.as_ref()).to_con()?;
+@@ -762,7 +762,13 @@
+             game_audio_device.input_sample_rate().to_con()?
+         }
+         #[cfg(target_os = "linux")]
+-        44100
++        {
++            44100
++        }
++        #[cfg(target_os = "macos")]
++        {
++            crate::GAME_AUDIO_SAMPLE_RATE
++        }
+     } else {
+         0
+     };
+@@ -890,6 +896,14 @@
+         }
+     });
+ 
++    #[cfg(target_os = "macos")]
++    let game_audio_thread = {
++        *ctx.game_audio_sender.lock() =
++            matches!(initial_settings.audio.game_audio, Switch::Enabled(_))
++                .then_some(game_audio_sender);
++        thread::spawn(|| ())
++    };
++    #[cfg(not(target_os = "macos"))]
+     #[cfg_attr(target_os = "linux", allow(unused_variables))]
+     let game_audio_thread = if let Switch::Enabled(config) =
+         initial_settings.audio.game_audio.clone()
+@@ -1425,6 +1439,10 @@
+     // This requests shutdown from threads
+     *ctx.video_channel_sender.lock() = None;
+     *ctx.haptics_sender.lock() = None;
++    #[cfg(target_os = "macos")]
++    {
++        *ctx.game_audio_sender.lock() = None;
++    }
+ 
+     *ctx.video_recording_file.lock() = None;
+ 
+diff --git a/alvr/server_core/src/lib.rs b/alvr/server_core/src/lib.rs
+--- a/alvr/server_core/src/lib.rs
++++ b/alvr/server_core/src/lib.rs
+@@ -71,6 +71,9 @@
+     SESSION_MANAGER.write().session_mut();
+ }
+ 
++#[cfg(target_os = "macos")]
++pub const GAME_AUDIO_SAMPLE_RATE: u32 = 48000;
++
+ // todo: use this as the network packet
+ pub struct ViewsConfig {
+     // transforms relative to the head
+@@ -111,6 +114,9 @@
+     clients_to_be_removed: Mutex<HashSet<String>>,
+     video_channel_sender: Mutex<Option<SyncSender<VideoPacket>>>,
+     haptics_sender: Mutex<Option<StreamSender<Haptics>>>,
++    // macOS has no loopback recording of an output device: the host program gives the sound (send_game_audio)
++    #[cfg(target_os = "macos")]
++    game_audio_sender: Mutex<Option<StreamSender<()>>>,
+ }
+ 
+ pub fn create_recording_file(connection_context: &ConnectionContext, settings: &Settings) {
+@@ -222,6 +228,8 @@
+             clients_to_be_removed: Mutex::new(HashSet::new()),
+             video_channel_sender: Mutex::new(None),
+             haptics_sender: Mutex::new(None),
++            #[cfg(target_os = "macos")]
++            game_audio_sender: Mutex::new(None),
+         });
+ 
+         let webserver_runtime = Runtime::new().unwrap();
+@@ -307,6 +315,23 @@
+             .unwrap_or_default()
+     }
+ 
++    /// Sends interleaved stereo 16-bit samples at GAME_AUDIO_SAMPLE_RATE to the client. Returns false when no client
++    /// plays sound.
++    #[cfg(target_os = "macos")]
++    pub fn send_game_audio(&self, samples: &[u8]) -> bool {
++        if let Some(sender) = &mut *self.connection_context.game_audio_sender.lock() {
++            if let Ok(mut buffer) = sender.get_buffer(&()) {
++                buffer
++                    .get_range_mut(0, samples.len())
++                    .copy_from_slice(samples);
++                sender.send(buffer).ok();
++            }
++            true
++        } else {
++            false
++        }
++    }
++
+     pub fn send_haptics(&self, haptics: Haptics) {
+         dbg_server_core!("send_haptics");
+ 

@@ -62,7 +62,20 @@ if [ -f "$root/build/basalt/prefix/lib/libbasalt.dylib" ] && [ -x "$root/build/n
 else
   echo "skip  rift-s-tracking (Basalt is not built; scripts/build-basalt.sh)"
 fi
+run audio "$root/build/native/daemon/metalvrd" --audio-check
 run passthrough "$root/build/native/daemon/metalvrd" --passthrough-check
+for model in quest-3s quest-2 quest-pro; do
+  run "home-$model" env METALVR_CONTROLLER_MODELS="$root/share/controllers" "$root/build/native/daemon/metalvrd" \
+    --home-logo "$root/scripts/metalsharp/home-logo.png" --home-check "$out/home-$model.png" "$model"
+done
+for model in rift-cv1 rift-s index psvr2; do
+  run "panel-home-$model" env METALVR_CONTROLLER_MODELS="$root/share/controllers" "$root/build/native/daemon/metalvrd" \
+    --home-logo "$root/scripts/metalsharp/home-logo.png" --panel-home-check "$model" "$out/panel-home-$model.png"
+done
+for model in rift-cv1 psvr2; do
+  run "window-$model" env METALVR_CONTROLLER_MODELS="$root/share/controllers" "$root/build/native/daemon/metalvrd" \
+    --home-logo "$root/scripts/metalsharp/home-logo.png" --window-check "$model" "$out/window-$model.png"
+done
 run native-foveated env METALVR_TEST_NAME=native-foveated METALVR_DAEMON_ARGS="--foveated-encoding --codec hevc" \
   "$root/scripts/test-native.sh" --frames 120
 for model in rift-cv1 rift-s index vive vive-pro vive-pro-2 psvr2; do

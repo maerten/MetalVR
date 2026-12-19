@@ -197,7 +197,8 @@ turns AV1 requests into HEVC.
 2. S6: the Touch Plus profile ahead of `oculus/touch_controller`. ALVR's own client binds every Quest's controllers as
    plain Touch, so trigger proximity maps to trigger touch, and force, curl and slide are reported as absent. Say so in
    `docs/ALVR.md`.
-3. SteamVR: `oculus_quest_plus_controller_*`, "Meta Quest 3 (Left Controller)", manufacturer "Meta".
+3. SteamVR: `oculus_quest_plus_controller_*`, "Oculus Quest3 (Left Controller)", manufacturer
+   "Oculus", tracking system "oculus", as SteamVR's own Quest driver names them.
 4. Later: hand tracking through `alvr_get_hand_skeleton` and `XR_EXT_hand_tracking`.
 
 **Testable now:** detection and table; Touch Plus bindings and profile reporting with synthetic input; SteamVR

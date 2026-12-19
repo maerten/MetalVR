@@ -41,10 +41,11 @@ Or run the server by itself: `metalvr psvr2` (`metalvrd --driver psvr2`).
 | The Sense controllers' reports: buttons (cross and circle as A and B, square and triangle as X and Y), stick, trigger, touches, battery, the Bluetooth CRC | `headset-protocols` |
 | Their IMU calibration, and their vibration report | `headset-protocols` |
 | The PS VR2 and its Sense controllers as OpenXR sees them (Touch) | `native-psvr2-sense` |
+| MetalVR's home with the Sense controllers in it, through the headset's lens | `panel-home-psvr2` |
 | The driver waiting for the headset without one, and stopping cleanly | by hand |
 
 Built, but not covered by a test: opening the headset with IOUSBHost and reading its endpoints, the Sense
-controllers over IOHID, and SteamVR showing them as Touch controllers named for the Sense.
+controllers over IOHID, and SteamVR showing them as Touch controllers named for the Sense, with models of the Sense.
 
 ## Unknown until tried on one
 

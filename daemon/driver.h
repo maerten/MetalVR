@@ -114,6 +114,9 @@ struct SimOptions {
   // controllers then work like (a Vive wand's trackpad, an Index controller's fingers). Its flags still say
   // MVR_SYSTEM_SIMULATED.
   uint32_t headset = MVR_HEADSET_SIMULATED;
+  // a file that moves the right hand while metalvrd runs, read again for every sample, for tests that point at things:
+  // x y z (meters), yaw and pitch (degrees, left and up positive), trigger, thumbstick x and y, buttons
+  std::string hand_path;
   bool foveated_encoding = false; // squeeze each eye as ALVR's foveated encoding with its default shape does
 };
 std::unique_ptr<Driver> makeSimDriver(const SimOptions &options);
@@ -131,6 +134,8 @@ struct AlvrOptions {
   // The adb a headset on USB (the trusted client "client.wired") is reached through. Empty: the adb on PATH. Wired
   // mode does not start without one, so that ALVR never downloads one of its own.
   std::string adb;
+  // the loopback UDP port games give their sound to for the headset (headset_audio.h); 0: no sound is taken
+  uint16_t audio_port = 0;
   // ALVR's foveated encoding: each eye squeezed toward its edges before encoding and stretched back by the client,
   // fewer pixels for the decoder (--foveated-encoding; ALVR's own foveated_encoding settings set the shape)
   bool foveated_encoding = false;

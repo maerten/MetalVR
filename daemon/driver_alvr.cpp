@@ -8,6 +8,7 @@
 // initializes or shuts ALVR down after start(). tracking(), sendFrame() and the other Driver calls may come from
 // any daemon thread.
 #include "driver.h"
+#include "headset_audio.h"
 #include "headsets.h"
 
 #include "alvr_server_core.h"
@@ -343,7 +344,8 @@ bool writeFileAtomic(const std::filesystem::path &path, string_view text) {
 //   - 8-bit, no HDR, encoding gamma 1, and limited ("video") range whatever the client prefers: when full range is
 //     negotiated the ALVR client rescales the decoded picture on the assumption that its decoder treated a
 //     full-range stream as limited; with limited range it shows what a standard decoder outputs
-//   - game audio and microphone off: not implemented; on macOS ALVR's capture of the default output device fails
+//   - game audio on: patches/alvr has ALVR send what it is given (headset_audio.h), as it cannot record a Mac's output
+//   - microphone off: not implemented
 //   - steamvr_pipeline_frames 0: the client would otherwise predict controllers that much short of the head and
 //     leave the rest to SteamVR
 //   - controller offsets zero: the defaults are tuned to SteamVR's controller models; zero is the OpenXR grip pose
@@ -386,7 +388,7 @@ const std::vector<Pin> &pins() {
        "true",
        {"video", "encoder_config", "hdr", "server_overrides_enable_hdr"},
        "true"},
-      {{"audio", "game_audio", "enabled"}, "false", {"audio", "game_audio"}, "\"Disabled\""},
+      {{"audio", "game_audio", "enabled"}, "true", {"audio", "game_audio"}, ""},
       {{"audio", "microphone", "enabled"}, "false", {"audio", "microphone"}, "\"Disabled\""},
       {{"headset", "controllers", "content", "steamvr_pipeline_frames"},
        "0.0",
@@ -952,6 +954,9 @@ public:
     }
     stop_ = false;
     thread_ = std::thread([this] { run(); });
+    if (options_.audio_port)
+      audio_.start(options_.audio_port,
+                   [](const int16_t *samples, uint32_t frames) { return alvr_send_game_audio(samples, frames); });
     started_ = true;
     return true;
   }
@@ -960,6 +965,7 @@ public:
     if (!started_) return;
     stop_ = true;
     thread_.join();
+    audio_.stop();
     bringDown();
     {
       std::lock_guard lock(g_process_mutex);
@@ -1431,11 +1437,13 @@ private:
     awaiting_keyframe_ = true;
     keyframe_wanted_ = true;
     connected_ = true;
+    audio_.setConnected(true);
     generation_++;
   }
 
   void setDisconnected() {
     if (!connected_.exchange(false)) return;
+    audio_.setConnected(false); // games play on the Mac again
     {
       std::lock_guard lock(state_mutex_);
       input_[0] = input_[1] = {};
@@ -1665,6 +1673,7 @@ private:
   uint64_t head_id_ = 0;
   uint64_t hand_id_[2] = {0, 0};
 
+  HeadsetAudio audio_;
   std::thread thread_;
   std::atomic<bool> stop_{false};
   std::atomic<bool> ready_{false}; // ALVR is initialized and its connection loop runs

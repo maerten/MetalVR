@@ -47,8 +47,8 @@ how often that happens (`undrawn:` and `stale:` lines).
    ```
 
    `metalvr steamvr --off` takes it out again. The file as it was before the first change is kept beside it as
-   `openvrpaths.vrpath.metalvr-orig`. The same command keeps the Steam client itself out of VR (below); restart
-   Steam after it.
+   `openvrpaths.vrpath.metalvr-orig`. The same command keeps the Steam client itself out of VR (below); quit Steam
+   and start it again after it (the command says so when Steam is running).
 4. Start `metalvrd` (for a headset on the Mac's own display, its script: `metalvr-rift start`,
    `metalvr-lighthouse start` or `metalvr-psvr2 start`; see its guide in [headsets/](headsets/README.md)), then
    start SteamVR.
@@ -66,7 +66,11 @@ SteamVR needs `metalvrd` running when it starts. Without it the driver reports n
   with. `metalvr steamvr` sets it in the Steam prefix's user environment (`HKCU\Environment`), which Wine gives every
   Windows process it starts in the prefix, however Steam was started; `metalvr steamvr --off` takes it out. Mullion
   has this from aaf2tbz/mullion `998c32a6` (MetalSharp-Wine's `src/mullion`). Without it an application runs but is
-  black in the headset, and logs `Failed to open frame info buffer (D3D11)!`.
+  black in the headset, and logs `Failed to open frame info buffer (D3D11)!`; SteamVR itself does not start ("SteamVR
+  Fail", error 461; `vrcompositor.txt` has `Failed to create shared frame info constant buffer!`). A Steam that was
+  running before `metalvr steamvr` has no such variable to pass on, so the command also writes it to
+  `.metalsharp/launch.env` in SteamVR's folder and in its `bin/win64`, which MetalSharp Wine applies to the programs
+  there as they start.
 - The Steam client must not join SteamVR as a VR application of its own. It does so through its `openvr_api.dll`,
   to draw itself in the headset, and under Wine that stalls its main loop for good a few seconds after SteamVR
   starts: Steam's windows load forever, and SteamVR, which asks Steam before it loads an application's controller
@@ -77,7 +81,11 @@ SteamVR needs `metalvrd` running when it starts. Without it the driver reports n
   [HEADSETS.md](HEADSETS.md)): SteamVR's own Touch profile with the CV1's, Rift S's, Quest 2's or Quest 3's models;
   its Index controller profile, with each finger's curl and the hand skeleton; or its Vive controller profile.
   The Steam Frame's controllers are shown as ringless Touch controllers until SteamVR's own names for them are known,
-  and the PlayStation VR2's Sense controllers as Touch controllers named for the Sense.
+  and the PlayStation VR2's Sense controllers as Touch controllers named for the Sense, with the driver's own models
+  of them (`resources/rendermodels` in the driver's directory), whose buttons, triggers and sticks move.
+  A Quest and its controllers have the names SteamVR's own Quest driver gives them, and a Quest's or Rift's tracking
+  system is named "oculus": games older than SteamVR's input profiles choose the controllers they show by it, and show
+  Vive wands for a name they do not know.
   Which ones they are is read when SteamVR starts the driver: a headset that connects later with other controllers
   needs SteamVR started again. Battery levels show where the headset reports them (ALVR's headsets).
 - With the Rift's sensors the controllers and the headset are tracked in position; without them, and on the other
@@ -86,6 +94,17 @@ SteamVR needs `metalvrd` running when it starts. Without it the driver reports n
 - SteamVR covers the whole view with a fade color when it judges the application's frames or the tracking not good
   enough, and with MetalVR it never lifts that fade: the headset shows one flat color (teal). `metalvr steamvr`
   turns both fades off (`steamvr.doNotFadeToGrid`, `steamvr.forceFadeOnBadTracking`).
+- SteamVR takes the Windows session for locked unless Windows says it is not, and Wine did not answer that
+  (`WTSQuerySessionInformation`, `WTSSessionInfoEx`). In a locked session SteamVR marks the headset's pose invalid in
+  the poses a game draws with. A game that minds, such as Skyrim VR, then shows a fixed view. MetalSharp's Wine answers
+  it since December 2026; for an older one `metalvr steamvr` sets `steamvr.allowDisplayLockedMode`.
+- A game in the headset is never focused on the Mac: while it is the frontmost application, its frames and SteamVR's
+  hold each other up. The driver marks the game's window (the window property `__wine_metalsharp_vr_application`), and
+  Wine's Mac driver then gives the focus back to the application that had it, does not take it again, and does not
+  move or confine the cursor. Clicks on the window, and keys after one, are passed to the game. The game has the focus
+  until the driver finds it, a second or so after it loads SteamVR's client. With a Wine that does not know the
+  property, its window only stops taking the focus. `"unfocusedGameWindows": false` under `driver_metalvr` in
+  `steamvr.vrsettings` turns it off.
 - MetalSharp starts a game on its MetalVR route through the game's VR launch entry (`steam://launch/<id>/VR`). A
   game without VR support still starts flat: Subnautica: Below Zero, for one, ships no OpenVR runtime.
 
@@ -97,6 +116,9 @@ inside the prefix (`drive_c/Program Files (x86)/Steam/logs`).
 | Message | Meaning |
 | --- | --- |
 | `metalvrd is not running` | Start `metalvrd` first, then SteamVR. |
+| SteamVR says "SteamVR Fail" (error 461) | Its compositor shares no Direct3D resources: run `metalvr steamvr` again, then quit Steam and start it again. |
+| SteamVR closes as a game starts, and has no headset the next time | Its watchdog ends it when a driver does not return for 10 seconds, and blocks the driver ("safe mode"). Drivers before this fix waited for a game's window while the game was loading. `metalvr steamvr` lifts the block; so does starting MetalVR in MetalSharp. |
+| Room Setup opens at every start | The driver gives SteamVR a room for a streamed headset (`config\metalvr\room.vrchap`, from the headset's play area); older drivers gave none. |
 | `D3D11CreateDevice failed` / `shared texture … failed` | SteamVR isn't running on Mullion's Direct3D 11. |
 | `metalvrd's session is held by another application` | An OpenXR game is showing on the headset; close it. |
 | `format N is not one the headset can show` | The compositor asked for a texture format the server can't open. |

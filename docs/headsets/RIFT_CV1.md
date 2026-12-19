@@ -72,7 +72,8 @@ metalvr-rift game 450390      # the Rift server, then a Steam game's VR entry (i
 ```
 
 Each starts the Rift server first if it isn't running, and Steam through MetalSharp if it isn't open (MetalSharp
-has to be open). The headset shows MetalVR's home, a starfield, until a game draws.
+has to be open). The headset shows MetalVR's home, a starfield with your Touch controllers in it, until a game
+draws.
 
 - Put the headset where the sensors can see it once: each sensor works out where it stands from it. Putting the
   headset on, or the remote's Oculus button, re-centers the view.
