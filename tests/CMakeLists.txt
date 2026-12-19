@@ -54,10 +54,11 @@ elseif(APPLE)
   if(METALVR_WITH_ALVR)
     # the ALVR driver by itself: starts it, reads its defaults, stops it, starts it again
     add_executable(alvr_driver_smoke alvr_driver_smoke.cpp "${CMAKE_SOURCE_DIR}/daemon/driver_alvr.cpp"
-    "${CMAKE_SOURCE_DIR}/daemon/headsets.cpp" "${CMAKE_SOURCE_DIR}/daemon/foveation.cpp")
+    "${CMAKE_SOURCE_DIR}/daemon/headsets.cpp" "${CMAKE_SOURCE_DIR}/daemon/foveation.cpp"
+    "${CMAKE_SOURCE_DIR}/daemon/headset_audio.cpp")
     target_include_directories(alvr_driver_smoke PRIVATE
       "${CMAKE_SOURCE_DIR}/daemon" "${CMAKE_SOURCE_DIR}/protocol" "${METALVR_ALVR_INCLUDE_DIR}")
-    target_link_libraries(alvr_driver_smoke PRIVATE "${METALVR_ALVR_LIBRARY}")
+    target_link_libraries(alvr_driver_smoke PRIVATE "${METALVR_ALVR_LIBRARY}" "-framework AudioToolbox")
     separate_arguments(alvr_test_flags NATIVE_COMMAND "${METALVR_ALVR_LINK_FLAGS}")
     target_link_options(alvr_driver_smoke PRIVATE ${alvr_test_flags})
   endif()
