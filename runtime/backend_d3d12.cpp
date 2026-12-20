@@ -300,11 +300,21 @@ public:
     return SUCCEEDED(queue_->Signal(fence_, value)) ? value : 0;
   }
 
+  bool markReached(uint64_t mark) override { return fence_->GetCompletedValue() >= mark; }
+
   bool waitMark(uint64_t mark, uint32_t timeout_ms) override {
-    if (fence_->GetCompletedValue() >= mark)
+    if (markReached(mark))
       return true;
-    return SUCCEEDED(fence_->SetEventOnCompletion(mark, mark_event_)) &&
-           WaitForSingleObject(mark_event_, timeout_ms) == WAIT_OBJECT_0;
+    if (FAILED(fence_->SetEventOnCompletion(mark, mark_event_)))
+      return false;
+    const DWORD start = GetTickCount();
+    // An earlier timed-out registration can also signal this auto-reset event.
+    while (!markReached(mark)) {
+      const DWORD elapsed = GetTickCount() - start;
+      if (elapsed >= timeout_ms || WaitForSingleObject(mark_event_, timeout_ms - elapsed) != WAIT_OBJECT_0)
+        return markReached(mark);
+    }
+    return true;
   }
 
 private:

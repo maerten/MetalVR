@@ -1,6 +1,7 @@
 #include "gfx.h"
 
 #import <Metal/Metal.h>
+#import <dispatch/dispatch.h>
 
 #include <cstdio>
 #include <map>
@@ -96,6 +97,26 @@ public:
     }
   }
 
+  bool setQueueBlocked(bool blocked) override {
+    if (!blocked) {
+      gate_.signaledValue = 1;
+      gate_ = nil;
+      return true;
+    }
+    gate_ = [device_ newSharedEvent];
+    id<MTLCommandBuffer> barrier = [queue_ commandBuffer];
+    if (!gate_ || !barrier)
+      return false;
+    [barrier encodeWaitForEvent:gate_ value:1];
+    [barrier commit];
+    // Let a broken or synchronous runtime finish instead of hanging the test.
+    id<MTLSharedEvent> watchdog = gate_;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+      watchdog.signaledValue = 1;
+    });
+    return true;
+  }
+
 private:
   static constexpr uint32_t kPattern = 256;
 
@@ -124,6 +145,7 @@ private:
 
   id<MTLDevice> device_ = nil;
   id<MTLCommandQueue> queue_ = nil;
+  id<MTLSharedEvent> gate_ = nil;
   id<MTLCommandBuffer> commands_ = nil;
   id<MTLTexture> pattern_ = nil;
   XrGraphicsBindingMetalKHR binding_{XR_TYPE_GRAPHICS_BINDING_METAL_KHR};

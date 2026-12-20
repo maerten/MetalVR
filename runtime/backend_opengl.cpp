@@ -511,6 +511,8 @@ public:
     return std::max(now_mark, release_mark);
   }
 
+  bool markReached(uint64_t mark) override { return state_->procs.wait_frame_mark(mark, 0) != 0; }
+
   bool waitMark(uint64_t mark, uint32_t timeout_ms) override {
     return state_->procs.wait_frame_mark(mark, timeout_ms) != 0;
   }

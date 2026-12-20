@@ -5,7 +5,7 @@
 // floats in front of the viewer; with `metalvrd --driver sim --snapshot` the composed result can be looked at.
 //
 //   xr_smoke [--runtime PATH | --loader PATH] [--frames N] [--array] [--samples N] [--unorm] [--no-quad]
-//            [--format N] [--flip] [--expect-profile PATH]
+//            [--format N] [--flip] [--expect-profile PATH] [--test-frame-handoff]
 //
 // --format asks for one swapchain format by its number (a DXGI_FORMAT or MTLPixelFormat); --flip submits each
 // eye with a negative image height, the way an OpenVR game's bottom-up texture arrives. Bindings are suggested
@@ -21,7 +21,9 @@
 
 #include <openxr/openxr_loader_negotiation.h>
 
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -120,6 +122,53 @@ static XrPath toPath(XrInstance instance, const char *string) {
   return path;
 }
 
+static bool checkFrameHandoff(TestGraphics &gfx, XrSession session, XrSwapchain chain, uint32_t first_image) {
+  uint32_t count = 0;
+  if (xrEnumerateSwapchainImages(chain, 0, &count, nullptr) != XR_SUCCESS)
+    return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t index = 0;
+    if (xrAcquireSwapchainImage(chain, nullptr, &index) != XR_SUCCESS)
+      return false;
+    XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wait.timeout = 0;
+    if (index != first_image) {
+      if (xrWaitSwapchainImage(chain, &wait) != XR_SUCCESS || xrReleaseSwapchainImage(chain, nullptr) != XR_SUCCESS) {
+        std::puts("An unused eye image could not be reused immediately");
+        return false;
+      }
+      continue;
+    }
+    if (xrWaitSwapchainImage(chain, &wait) != XR_TIMEOUT_EXPIRED) {
+      std::puts("The submitted eye image became writable while the GPU was blocked");
+      return false;
+    }
+    // The submitter drops the unfinished frame at 500 ms. Its image is still busy on the GPU.
+    wait.timeout = 650000000;
+    if (xrWaitSwapchainImage(chain, &wait) != XR_TIMEOUT_EXPIRED) {
+      std::puts("The dropped eye image became writable before the GPU had finished");
+      return false;
+    }
+    // A second OpenXR call must be able to run while the image wait is pending.
+    XrResult other = XR_ERROR_RUNTIME_FAILURE;
+    std::thread release([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      uint32_t formats = 0;
+      other = xrEnumerateSwapchainFormats(session, 0, &formats, nullptr);
+      gfx.setQueueBlocked(false);
+    });
+    wait.timeout = 1500000000;
+    const XrResult result = xrWaitSwapchainImage(chain, &wait);
+    release.join();
+    if (result != XR_SUCCESS || other != XR_SUCCESS) {
+      std::puts("An image wait blocked another OpenXR call or did not resume after GPU completion");
+      return false;
+    }
+    return xrReleaseSwapchainImage(chain, nullptr) == XR_SUCCESS;
+  }
+  return false;
+}
+
 int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::string runtime_path = DEFAULT_RUNTIME;
@@ -129,6 +178,7 @@ int main(int argc, char **argv) {
   std::string expect_profile = "/interaction_profiles/oculus/touch_controller";
   uint32_t frames_wanted = 120;
   bool use_array = false, srgb = true, use_quad = true, flip = false;
+  bool test_frame_handoff = false;
   int64_t format_wanted = 0;
   uint32_t samples = 1;
   for (int i = 1; i < argc; ++i) {
@@ -147,6 +197,8 @@ int main(int argc, char **argv) {
       srgb = false;
     else if (arg == "--no-quad")
       use_quad = false;
+    else if (arg == "--test-frame-handoff")
+      test_frame_handoff = true;
     else if (arg == "--flip")
       flip = true;
     else if (arg == "--expect-profile" && i + 1 < argc)
@@ -157,6 +209,11 @@ int main(int argc, char **argv) {
       std::printf("unknown argument %s\n", arg.c_str());
       return 2;
     }
+  }
+
+  if (test_frame_handoff && frames_wanted < 2) {
+    std::puts("--test-frame-handoff requires at least two frames");
+    return 2;
   }
 
   PFN_xrGetInstanceProcAddr get_proc = nullptr;
@@ -440,6 +497,7 @@ int main(int argc, char **argv) {
   std::vector<XrSessionState> states;
   bool running = false, done = false, exit_requested = false, profile_changed = false;
   uint32_t rendered = 0, waited = 0;
+  uint32_t first_eye_image = 0;
   float trigger_min = 1e9f, trigger_max = -1e9f;
   bool primary_seen[2] = {false, false};
   uint32_t grip_valid[2] = {0, 0}, views_valid = 0, haptics_ok = 0;
@@ -586,10 +644,22 @@ int main(int argc, char **argv) {
       XrSwapchainImageWaitInfo wait_info{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
       wait_info.timeout = XR_INFINITE_DURATION;
       const int chains = use_array ? 1 : 2;
+      if (test_frame_handoff && rendered == 0 && !gfx->setQueueBlocked(true)) {
+        std::puts("Could not hold the graphics queue for --test-frame-handoff");
+        return 1;
+      }
+      if (test_frame_handoff && rendered == 1 &&
+          !checkFrameHandoff(*gfx, session, eyes[0].swapchain, first_eye_image)) {
+        gfx->setQueueBlocked(false);
+        std::puts("FAILED: asynchronous frame handoff");
+        return 1;
+      }
       for (int chain = 0; chain < chains; ++chain) {
         REQUIRE_XR(xrAcquireSwapchainImage(eyes[chain].swapchain, nullptr, &image_index[chain]));
         REQUIRE_XR(xrWaitSwapchainImage(eyes[chain].swapchain, &wait_info));
       }
+      if (test_frame_handoff && rendered == 0)
+        first_eye_image = image_index[0];
       for (int eye = 0; eye < 2; ++eye)
         gfx->draw(eyes[eye].id, image_index[use_array ? 0 : eye], eyes[eye].slice, colors[eye], rendered);
       if (use_quad) {
