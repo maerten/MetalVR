@@ -47,6 +47,9 @@ guide is in [headsets/](headsets/README.md).
 
 The server must be running before an application creates its OpenXR instance.
 
+The libsurvive build serializes whole log entries from concurrent device threads, including configuration
+and matrix lines. This only affects recording. Raw recordings can include device identifiers.
+
 **Windows applications under Wine.** Make MetalVR the prefix's OpenXR runtime, then start the game on Mullion:
 
 ```sh
