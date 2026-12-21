@@ -2073,13 +2073,10 @@ private:
   // seen with the head's rotation. `keep` is held until the GPU is done with it.
   // `home_head` and `home_space` place the head and the controllers in the home, whose floor is the head's height
   // below its origin.
-  void present(CAMetalLayer *layer, id<MTLTexture> texture, const mvr_quat *rotation, CVPixelBufferRef keep,
+  void present(id<CAMetalDrawable> drawable, id<MTLTexture> texture, const mvr_quat *rotation, CVPixelBufferRef keep,
                mvr_vec3 home_head = {}, const TrackingSpace &home_space = {}, id<MTLTexture> camera = nil,
                bool camera_stereo = false) {
     std::lock_guard<std::mutex> draw(draw_mutex_);
-    id<CAMetalDrawable> drawable = [layer nextDrawable];
-    if (!drawable)
-      return;
 
     id<MTLCommandBuffer> cmd = [queue_ commandBuffer];
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -2266,6 +2263,14 @@ private:
         continue;
       }
       @autoreleasepool {
+        // nextDrawable can wait for a refresh. Sample the pose after that wait, with no tracking lock held
+        // during the wait. The drawable belongs only to this iteration, for either the application or the home.
+        id<CAMetalDrawable> drawable = [layer nextDrawable];
+        {
+          std::lock_guard<std::mutex> lock(layer_mutex_);
+          if (!drawable || !running_ || !fusion_ready_ || layer != layer_)
+            continue;
+        }
         // shown about two refreshes from now
         Head head;
         TrackingSpace home_space;
@@ -2319,13 +2324,13 @@ private:
           // a frame without an orientation (quads alone) is shown as it is
           const bool turn = rendered.x != 0 || rendered.y != 0 || rendered.z != 0 || rendered.w != 0;
           const mvr_quat now_to_rendered = turn ? quatNormalize(quatMul(quatConj(rendered), q)) : quatIdentity();
-          present(layer, texture, &now_to_rendered, buffer);
+          present(drawable, texture, &now_to_rendered, buffer);
         } else {
           // the home; the room through the headset's cameras, with --passthrough
           CameraPassthrough *cameras = passthrough_.load();
           CVPixelBufferRef room = cameras ? cameras->latest() : nullptr;
           id<MTLTexture> camera = room ? textureFor(room) : nil;
-          present(layer, nil, &q, nullptr, home_head, home_space, camera, cameras && cameras->stereo());
+          present(drawable, nil, &q, nullptr, home_head, home_space, camera, cameras && cameras->stereo());
           if (room)
             CVPixelBufferRelease(room);
         }
