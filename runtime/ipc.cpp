@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -203,6 +204,22 @@ bool Connection::call(uint16_t type, const void *request, size_t request_size, v
     alive_ = false;
   }
   return ok;
+}
+
+bool Connection::peerClosed() {
+  std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+  if (!lock.owns_lock())
+    return false; // a request is in flight and will detect a disconnect itself
+  if (!alive_)
+    return true;
+  // This is a request/reply stream. When idle the peer never sends unsolicited data.
+#ifdef _WIN32
+  WSAPOLLFD fd{static_cast<SOCKET>(socket_), POLLRDNORM, 0};
+  return WSAPoll(&fd, 1, 0) > 0;
+#else
+  pollfd fd{static_cast<int>(socket_), POLLIN, 0};
+  return ::poll(&fd, 1, 0) > 0;
+#endif
 }
 
 bool Connection::syncClock() {

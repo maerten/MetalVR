@@ -7,6 +7,7 @@
 
 #import <IOSurface/IOSurface.h>
 #import <Metal/Metal.h>
+#include <cstdlib>
 
 namespace metalvr {
 
@@ -191,9 +192,42 @@ public:
     }
   }
 
+  // Signal on the application's queue so the submitter can wait while the application records its next frame.
+  uint64_t markFrame() override {
+    static const bool sync = [] {
+      const char *v = std::getenv("METALVR_SYNC_FRAMES");
+      return v && *v && *v != '0';
+    }();
+    if (sync)
+      return 0;
+    @autoreleasepool {
+      if (!event_)
+        event_ = [device_ newSharedEvent];
+      if (!event_)
+        return 0;
+      const uint64_t value = ++mark_value_;
+      id<MTLCommandBuffer> mark = [queue_ commandBuffer];
+      if (!mark)
+        return 0;
+      [mark encodeSignalEvent:event_ value:value];
+      [mark commit];
+      return value;
+    }
+  }
+
+  bool markReached(uint64_t mark) override { return event_.signaledValue >= mark; }
+
+  bool waitMark(uint64_t mark, uint32_t timeout_ms) override {
+    if (markReached(mark))
+      return true;
+    return [event_ waitUntilSignaledValue:mark timeoutMS:timeout_ms];
+  }
+
 private:
   id<MTLCommandQueue> queue_;
   id<MTLDevice> device_;
+  id<MTLSharedEvent> event_ = nil;
+  uint64_t mark_value_ = 0;
   std::vector<int64_t> formats_;
 };
 

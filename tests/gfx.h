@@ -43,6 +43,8 @@ struct TestGraphics {
   virtual void draw(int id, uint32_t image, uint32_t slice, const float color[4], uint32_t frame) = 0;
   // hands what was drawn to the GPU; called before the images are released
   virtual void submit() = 0;
+  // Holds subsequent GPU commands until released, for the async frame handoff test.
+  virtual bool setQueueBlocked(bool) { return false; }
 };
 
 TestGraphics *createTestGraphics();

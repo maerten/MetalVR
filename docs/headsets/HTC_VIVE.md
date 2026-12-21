@@ -76,7 +76,7 @@ Pro, December 2026:
 | Configuration | The Lighthouse receiver (`28de:2300`) stalls every other feature request on macOS (`0xe0005000`); the request after a stall succeeds. `hid::getFeature` tries a stalled request again, and with that the configuration is read and the headset is named with its serial number. |
 | Head rotation | From the IMU, the right way up. |
 | Native OpenXR applications | Two Metal applications ran on it through the macOS runtime. |
-| Positions from the base stations | libsurvive finds the headset and both stations, but resets its calibration again and again and its positions are not usable. Not looked into yet. |
+| Positions from the base stations | On a Vive Pro close to a Lighthouse 1.0 station, long sweeps can look like sync flashes. Counting distinct flashes in their expected time slots restored tracking in three recorded sessions. A timing lock does not guarantee accurate poses. Live calibration and motion still need testing. |
 | Vive wands | Two paired Vive wands on a Vive Pro were identified and stayed on until manually switched off in a short macOS hardware test. The receiver can take several seconds to return a wand’s configuration. |
 
 Not tried on it: SteamVR games, the cameras and `--passthrough`, the IPD and proximity sensors, haptics.
