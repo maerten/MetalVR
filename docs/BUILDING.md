@@ -84,6 +84,7 @@ scripts/test-all.sh         # everything below, one line per case
 scripts/test-native.sh      # Metal application → metalvrd; METALVR_METALFX_SPATIAL=1.5 for upscaled eyes
 scripts/test-wine.sh        # Direct3D 11 application under Wine + Mullion → metalvrd
 scripts/test-openvr.sh      # OpenVR application → OpenComposite → MetalVR, under Wine + Mullion
+scripts/test-native.sh --test-frame-handoff --no-quad  # block the Metal queue and check image reuse and drops
 scripts/test-failures.sh    # no server, server killed mid-session, second application
 scripts/test-alvr-models.sh # which headset the ALVR driver names from what its client reported; wired mode's adb
 ```

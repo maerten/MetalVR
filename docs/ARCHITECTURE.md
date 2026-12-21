@@ -37,7 +37,11 @@ Everything OpenXR — instance, session state machine, spaces, the frame loop, a
 | Application-facing image | typeless D3D11 texture on the application's device: arrays and MSAA as asked | a texture in the IOSurface itself (single slice, RGBA8 or RGBA16F), or an ordinary one | the IOSurface texture itself (single slice), or a private array texture |
 | What the server reads | one shared 2D texture per image and slice | one global IOSurface per image and slice, whose row 0 is the bottom (`xrEndFrame` turns its rectangles over) | one global IOSurface per image and slice |
 | How it gets there | copy or MSAA resolve at `xrReleaseSwapchainImage` | nothing (direct), or a framebuffer blit per slice | nothing (direct), or a blit per slice (arrays) |
-| "The GPU is done" | `D3D11_QUERY_EVENT`, which Mullion signals from the GPU | a mark of WineMetalGL's (`WGL_WMGL_metalvr_interop`) | an empty command buffer on the application's queue, waited for |
+| "The GPU is done" | `D3D11_QUERY_EVENT`, which Mullion signals from the GPU | a mark of WineMetalGL's (`WGL_WMGL_metalvr_interop`) | a shared event signalled on the application's queue |
+
+For asynchronous submissions the runtime waits for the GPU mark on a worker. It drops a frame if the mark
+is still pending after 500 ms. An image is writable again once its GPU work and any server read have finished.
+Set `METALVR_SYNC_FRAMES=1` in the Metal application to wait on its own thread instead.
 
 The runtime holds no tracking or display state of its own. It asks the server.
 
