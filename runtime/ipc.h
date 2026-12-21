@@ -25,6 +25,8 @@ public:
   bool connect();
   void close();
   bool alive() const { return alive_; }
+  // Non-blocking check while waiting for an image with no outstanding server request.
+  bool peerClosed();
 
   // One request and its response. `tail` is appended to the request payload. False when the server is gone or
   // answered with something else than `response_size` bytes; the connection is then dead for good.
