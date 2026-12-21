@@ -1,0 +1,135 @@
+diff --git a/src/disambiguator_statebased.c b/src/disambiguator_statebased.c
+index d23d174..cfce4d0 100644
+--- a/src/disambiguator_statebased.c
++++ b/src/disambiguator_statebased.c
+@@ -206,10 +206,16 @@ typedef struct {
+ 	int failures;
+ 	bool lastWasSync;
+ 
+-#define SYNC_HISTORY_LEN 12
++// enough for every flash of the last rounds (8 a round), and the sweeps among them that look like one
++#define SYNC_HISTORY_LEN 128
++// Eight rounds allow twelve distinct syncs even with every other flash missing from a single 60 Hz station.
++#define SYNC_HISTORY_ROUNDS 8
++#define SYNCS_TO_LOCK 12
+ 	LightcapElement sync_history[SYNC_HISTORY_LEN];
+ 	int sync_offset;
+ 
++	bool long_sweep; // this sweep had a pulse as long as a flash
++
+ 	LightcapElement sweep_data[];
+ } Disambiguator_data_t;
+ 
+@@ -356,36 +362,36 @@ static uint32_t apply_mod_offset(uint32_t timestamp, uint32_t mod_offset, enum L
+ 	return rtn;
+ }
+ 
+-static int find_inliers(Disambiguator_data_t *d, uint32_t guess_mod, bool test60hz) {
++// How many of the flashes the stations should have sent over the last rounds were seen, if they go by `guess_mod`.
++// Other pulses do not count against it: close to a base station its sweep lights a sensor for as long as a flash does,
++// but not at the moments the flashes come.
++static int find_inliers(Disambiguator_data_t *d, uint32_t guess_mod, bool test60hz, uint32_t now) {
++	const int end_of_mod = LSParam_offset_for_state(test60hz ? LS_WaitLHB_ACode0 : LS_END);
++	uint16_t seen[2 * SYNC_HISTORY_ROUNDS + 2] = {0}; // by round, a bit for each state
+ 	int inliers = 0;
+-	SurviveContext *ctx = d->so->ctx;
+ 	for (int i = 0; i < SYNC_HISTORY_LEN && d->sync_history[i].length > 0; i++) {
+ 		const LightcapElement *le = &d->sync_history[i];
++		if (now - le->timestamp > (uint32_t)(SYNC_HISTORY_ROUNDS * LSParam_offset_for_state(LS_END)))
++			continue;
+ 
+-		int end_of_mod = test60hz ? LS_WaitLHB_ACode0 : LS_END;
+-		int le_offset = apply_mod_offset(le->timestamp, guess_mod, end_of_mod);
++		int since_mod = (int32_t)(le->timestamp - guess_mod);
++		int le_offset = since_mod % end_of_mod;
++		if (le_offset < 0)
++			le_offset += end_of_mod;
+ 
+ 		int offset_error;
+ 		enum LighthouseState this_state = LighthouseState_findByOffset(le_offset, &offset_error);
+-
+-		int best_acode = find_acode(le->length) & ~2;
+-		int acode = LSParam_acode(this_state);
+-		uint32_t error = calculate_error(acode, le);
+-
+-		int last_idx = i == 0 ? (SYNC_HISTORY_LEN - 1) : i - 1;
+-		int32_t time_diff = (le->timestamp - d->sync_history[last_idx].timestamp);
+-
+-		DEBUG_LOCK("--%2d %10u %10u(%10d) %4u (%2d) %d(%d)(%d) \t %2d %6u %6u %6u %6d", i, le_offset, le->timestamp,
+-				   time_diff, le->length, le->sensor_id, acode, best_acode, LS_Params[this_state].lh, this_state,
+-				   ACODE_TIMING(acode), ACODE_TIMING(acode | DATA_BIT), error, offset_error);
+-
+-		if (LS_Params[this_state].is_sweep)
++		if (this_state == LS_END || (test60hz && this_state == LS_WaitLHB_ACode0))
++			this_state = LS_UNKNOWN + 1; // just before the next round
++		if (LS_Params[this_state].is_sweep || (LS_Params[this_state].lh && test60hz))
+ 			continue;
+-
+-		if (LS_Params[this_state].lh && test60hz)
++		if (offset_error >= 500 || calculate_error(LSParam_acode(this_state), le) >= 500)
+ 			continue;
+ 
+-		if (error < 500 && offset_error < 500) {
++		int from_last = LSParam_offset_for_state(this_state) + end_of_mod / 2 - since_mod;
++		int round = from_last < 0 ? 0 : from_last / end_of_mod;
++		if (round < (int)(sizeof(seen) / sizeof(seen[0])) && !(seen[round] & (1 << this_state))) {
++			seen[round] |= 1 << this_state;
+ 			inliers++;
+ 		}
+ 	}
+@@ -402,9 +408,10 @@ static enum LighthouseState find_relative_offset(Disambiguator_data_t *d, uint32
+ 	int acode = find_acode(re->length) & 0x5;
+ 
+ 	DEBUG_LOCK("Starting search... %s %d %d", survive_colorize(d->so->codename), ri, acode);
++	enum LighthouseState best_guess = LS_UNKNOWN;
++	int best_inliers = SYNCS_TO_LOCK - 1;
+ 	for (enum LighthouseState guess = LS_UNKNOWN + 1; guess != LS_END; guess++) {
+ 		const LighthouseStateParameters *params = &LS_Params[guess];
+-		// if (LSParam_acode(guess) == acode && !params->is_sweep) {
+ 		if (!params->is_sweep) {
+ 			uint32_t guess_mod = SolveForMod_Offset(d, guess, re);
+ 			DEBUG_LOCK("%10u %4u %d %u %u %d", re->timestamp, re->length, acode & 0x5, guess_mod,
+@@ -415,18 +422,19 @@ static enum LighthouseState find_relative_offset(Disambiguator_data_t *d, uint32
+ 				if (best_d && test60hz != g->single_60hz_mode)
+ 					continue;
+ 
+-				int inliers = find_inliers(d, guess_mod, test60hz);
++				int inliers = find_inliers(d, guess_mod, test60hz, re->timestamp);
+ 				DEBUG_LOCK("With 60hz -- %d %d", test60hz, inliers);
+-				if (inliers > SYNC_HISTORY_LEN - 1) {
++				if (inliers > best_inliers) {
++					best_inliers = inliers;
++					best_guess = guess;
+ 					*mod = guess_mod;
+ 					*single_60hz = test60hz == 1;
+-					return guess;
+ 				}
+ 			}
+ 		}
+ 	}
+ 
+-	return LS_UNKNOWN;
++	return best_guess;
+ }
+ 
+ static enum LighthouseState EndSync(Disambiguator_data_t *d, const LightcapElement *le) {
+@@ -545,6 +553,7 @@ static enum LighthouseState SetState(Disambiguator_data_t *d, const LightcapElem
+ 
+ 	ResetSync(d);
+ 
++	d->long_sweep = false;
+ 	memset(d->sweep_data, 0, sizeof(LightcapElement) * d->so->sensor_ct);
+ 
+ 	return new_state;
+@@ -749,7 +758,10 @@ static void PropagateState(Disambiguator_data_t *d, const LightcapElement *le) {
+ 		// Note we only select the highest length one per sweep. Also, we bundle everything up and send it later all at
+ 		// once.
+ 		// so that we can do this filtering. Might not be necessary?
+-		if (le->length > 3000) {
++		// A flash in the place of a sweep says the state is wrong, but close to a base station a sweep is as long. A
++		// wireless controller has one sensor report each flash, and many report a sweep: it counts once a sweep.
++		if (le->length > 3000 && !d->long_sweep) {
++			d->long_sweep = true;
+ 			d->confidence--;
+ 		}
+ 		assert(le->sensor_id < d->so->sensor_ct);
