@@ -20,19 +20,19 @@ void Session::submitFrame(PendingFrame frame) {
     return;
   submitter = std::thread([this] {
     for (;;) {
-      PendingFrame frame;
       {
         std::unique_lock<std::mutex> lock(submit_mutex);
         submit_cv.wait(lock, [&] { return submit_has_frame || submit_stop; });
         if (!submit_has_frame)
           return;
-        frame = std::move(submit_frame);
       }
+      // submitFrame cannot replace this slot until we finish the IPC call and clear submit_has_frame.
+      const PendingFrame &frame = submit_frame;
       // what was rendered into the released images must be on the GPU's side of the mark before the server reads it
-      if (!gfx->waitMark(frame.mark, 500))
-        logLine("the GPU did not finish the frame within 500 ms; it is submitted as it is");
       mvr_result_response response{};
-      if (!submit_lost.load()) {
+      if (!gfx->waitMark(frame.mark, 500)) {
+        logLine("the GPU did not finish the frame within 500 ms; dropping the unfinished frame");
+      } else if (!submit_lost.load()) {
         const bool sent =
             instance->connection.call(MVR_MSG_FRAME_END, &frame.request, sizeof(frame.request), &response,
                                       sizeof(response), frame.layers.data(), frame.layers.size() * sizeof(mvr_layer));
@@ -48,6 +48,11 @@ void Session::submitFrame(PendingFrame frame) {
       submit_cv.notify_all();
     }
   });
+}
+
+bool Session::submitting(uint64_t mark) {
+  std::lock_guard<std::mutex> lock(submit_mutex);
+  return submit_has_frame && submit_frame.mark == mark;
 }
 
 void Session::drainFrames() {
@@ -663,12 +668,51 @@ MVR_API xrWaitSwapchainImage(XrSwapchain handle, const XrSwapchainImageWaitInfo 
   Swapchain *swapchain = lookup<Swapchain>(handle);
   if (!swapchain)
     return XR_ERROR_HANDLE_INVALID;
-  std::lock_guard<std::recursive_mutex> instance_lock(swapchain->session->instance->mutex);
-  if (!info || info->type != XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO)
+  Session *session = swapchain->session;
+  Instance *instance = session->instance;
+  std::unique_lock<std::recursive_mutex> instance_lock(instance->mutex);
+  if (!info || info->type != XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO || info->timeout < 0)
     return XR_ERROR_VALIDATION_FAILURE;
-  if (swapchain->acquired.empty() || swapchain->waited)
-    return XR_ERROR_CALL_ORDER_INVALID;
-  // the server reads a share only inside xrEndFrame, so an acquired image is always free to write
+  using namespace std::chrono;
+  using Clock = steady_clock;
+  const auto start = Clock::now();
+  const auto deadline = info->timeout >= duration_cast<nanoseconds>(Clock::time_point::max() - start).count()
+                            ? Clock::time_point::max()
+                            : start + duration_cast<Clock::duration>(nanoseconds(info->timeout));
+  auto next_probe = start + milliseconds(100);
+  for (;;) {
+    if (instance->lost || session->submit_lost.load()) {
+      instance->markLost();
+      return XR_ERROR_INSTANCE_LOST;
+    }
+    if (swapchain->acquired.empty() || swapchain->waited)
+      return XR_ERROR_CALL_ORDER_INVALID;
+    if (!swapchain->composited)
+      break;
+    uint64_t &mark = swapchain->submission_marks[swapchain->acquired.front()];
+    // An acknowledgement retires the server read. A drop retires only that read, not the GPU writes.
+    if (!mark || (!session->submitting(mark) && session->gfx->markReached(mark))) {
+      mark = 0;
+      break;
+    }
+    const auto now = Clock::now();
+    if (now >= deadline)
+      return XR_TIMEOUT_EXPIRED;
+    if (now >= next_probe) {
+      if (instance->connection.peerClosed()) {
+        instance->markLost();
+        return XR_ERROR_INSTANCE_LOST;
+      }
+      next_probe = now + milliseconds(100);
+    }
+    // Other calls may need the instance to make progress. Check the image again after reacquiring the lock,
+    // since another frame may have submitted the same image in the meantime.
+    instance_lock.unlock();
+    std::this_thread::sleep_until(std::min(deadline, now + milliseconds(1)));
+    instance_lock.lock();
+    if (lookup<Swapchain>(handle) != swapchain)
+      return XR_ERROR_HANDLE_INVALID;
+  }
   swapchain->waited = true;
   return XR_SUCCESS;
 }
@@ -781,6 +825,8 @@ MVR_API xrEndFrame(XrSession handle, const XrFrameEndInfo *info) {
     return XR_ERROR_INSTANCE_LOST;
 
   std::vector<mvr_layer> layers;
+  uint64_t *image_marks[2 * MVR_MAX_LAYERS]; // at most two subimages per validated layer
+  size_t image_mark_count = 0;
   bool opaque_source = false; // set by subImage when a layer reads a swapchain with no alpha channel
   const auto subImage = [&](const XrSwapchainSubImage &sub, mvr_layer_view &out) -> XrResult {
     Swapchain *swapchain = findSwapchain(*session, sub.swapchain);
@@ -807,6 +853,7 @@ MVR_API xrEndFrame(XrSession handle, const XrFrameEndInfo *info) {
       opaque_source = true;
     out.swapchain_id = swapchain->id;
     out.image_index = static_cast<uint32_t>(swapchain->last_released);
+    image_marks[image_mark_count++] = &swapchain->submission_marks[out.image_index];
     out.array_index = sub.imageArrayIndex;
     // OpenGL stores row 0 at the bottom of the image (WineMetalGL: GL row 0 = Metal row 0 = bottom),
     // while metalvrd's compositor maps v0 = rect.y / th to the top of the eye. Mirroring vertically
@@ -898,6 +945,8 @@ MVR_API xrEndFrame(XrSession handle, const XrFrameEndInfo *info) {
   // a backend that can mark the frame's GPU work hands the frame to the submitter and returns; the GPU finishes it
   // while the application records the next one
   if (const uint64_t mark = layers.empty() ? 0 : session->gfx->markFrame()) {
+    for (size_t i = 0; i < image_mark_count; ++i)
+      *image_marks[i] = mark;
     Session::PendingFrame frame;
     frame.request = request;
     frame.layers = std::move(layers);

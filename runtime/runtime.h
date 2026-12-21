@@ -110,6 +110,8 @@ struct GraphicsBackend {
   // Marks the end of everything rendered into released images so far, without waiting for it, and returns the mark;
   // 0 when this backend can only finish a frame in xrEndFrame's own thread (finishFrame).
   virtual uint64_t markFrame() { return 0; }
+  // Non-blocking, and safe to query while the submitter is waiting for a later mark.
+  virtual bool markReached(uint64_t) { return true; }
   // Waits for a mark from markFrame, from the frame submitter's thread; false if it was not reached in time.
   virtual bool waitMark(uint64_t, uint32_t /*timeout_ms*/) { return true; }
 };
@@ -262,6 +264,7 @@ struct Swapchain : Object {
   bool waited = false;
   uint32_t next = 0;
   int32_t last_released = -1;
+  uint64_t submission_marks[MVR_MAX_SWAPCHAIN_IMAGES]{}; // last asynchronous use of each color image
 };
 
 // ---- session -------------------------------------------------------------------------------------------------
@@ -309,6 +312,7 @@ struct Session : Object {
   PendingFrame submit_frame;
   std::atomic<bool> submit_lost{false}; // a frame's end could not be sent: the instance is lost
   void submitFrame(PendingFrame frame);
+  bool submitting(uint64_t mark);
   void drainFrames();
   void stopSubmitter();
 
